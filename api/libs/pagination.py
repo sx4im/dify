@@ -49,6 +49,17 @@ def clamp_pagination(page: int, per_page: int, max_per_page: int | None = None) 
     return max(1, page), max(1, per_page)
 
 
+def _bound_value(clause: object) -> int | None:
+    """Return the integer a LIMIT/OFFSET clause binds, or ``None``.
+
+    ``None`` covers both an absent clause and a non-integer expression;
+    callers treat either as "no usable bound" and fall back to plain
+    page bounds.
+    """
+    value = getattr(clause, "value", clause)
+    return value if isinstance(value, int) else None
+
+
 def paginate_query(
     stmt: Select,
     *,
@@ -84,10 +95,19 @@ def paginate_query(
     count_stmt = select(func.count()).select_from(count_base.subquery())
     total: int = session.scalar(count_stmt) or 0  # type: ignore[assignment]
 
-    # fetch the page
-    offset = (page - 1) * per_page
-    page_stmt = stmt.limit(per_page).offset(offset)
-    items = list(session.scalars(page_stmt).all())
+    # fetch the page — inside the same window the count used. Replacing the
+    # input LIMIT/OFFSET here would page over the full table while `total`
+    # describes only the window, so compose the page bounds with the input
+    # bounds instead (#47485).
+    input_limit = _bound_value(stmt._limit_clause)
+    input_offset = _bound_value(stmt._offset_clause) or 0
+    page_offset = (page - 1) * per_page
+    if input_limit is not None and page_offset >= input_limit:
+        items = []
+    else:
+        limit = per_page if input_limit is None else min(per_page, input_limit - page_offset)
+        page_stmt = stmt.limit(limit).offset(input_offset + page_offset)
+        items = list(session.scalars(page_stmt).all())
 
     return PaginatedResult(
         items=items,

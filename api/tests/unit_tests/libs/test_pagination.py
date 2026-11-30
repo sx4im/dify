@@ -174,3 +174,40 @@ class TestPaginateQueryCount:
         _, page_sql = statements
         assert "ORDER BY" in page_sql
         assert [row.id for row in result.items] == [3, 2]
+
+
+class TestPaginateQueryWindow:
+    """A pre-limited statement paginates inside its own window (#47485).
+
+    The count already treats the input LIMIT/OFFSET as the result window;
+    the page query must return rows from that same window, not replace the
+    bounds and read from the full table.
+    """
+
+    def test_page_items_come_from_the_input_window(self, pagination_session: tuple[Session, list[str]]) -> None:
+        session, _ = pagination_session
+        stmt = select(_CountTestRow).order_by(_CountTestRow.id.desc()).limit(4).offset(2)
+        result = paginate_query(stmt, session=session, page=1, per_page=10)
+        assert result.total == 3
+        assert [row.id for row in result.items] == [3, 2, 1]
+
+    def test_second_page_stays_inside_the_input_window(self, pagination_session: tuple[Session, list[str]]) -> None:
+        session, _ = pagination_session
+        stmt = select(_CountTestRow).order_by(_CountTestRow.id.desc()).limit(4).offset(1)
+        result = paginate_query(stmt, session=session, page=2, per_page=2)
+        assert result.total == 4
+        assert [row.id for row in result.items] == [2, 1]
+
+    def test_zero_limit_window_is_empty(self, pagination_session: tuple[Session, list[str]]) -> None:
+        session, _ = pagination_session
+        stmt = select(_CountTestRow).order_by(_CountTestRow.id).limit(0)
+        result = paginate_query(stmt, session=session, page=1, per_page=10)
+        assert result.total == 0
+        assert result.items == []
+
+    def test_unwindowed_statement_is_unchanged(self, pagination_session: tuple[Session, list[str]]) -> None:
+        session, _ = pagination_session
+        stmt = select(_CountTestRow).order_by(_CountTestRow.id.desc())
+        result = paginate_query(stmt, session=session, page=2, per_page=2)
+        assert result.total == 5
+        assert [row.id for row in result.items] == [3, 2]
