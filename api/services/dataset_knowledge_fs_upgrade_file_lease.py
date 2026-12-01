@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from datetime import datetime
-from json import JSONDecodeError
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from extensions.ext_storage import storage
 from libs.datetime_utils import naive_utc_now
-from models.dataset import Document
 from models.knowledge_fs import KnowledgeFSUpgradeFileLease, KnowledgeFSUpgradeFileLeaseStatus
 from models.model import UploadFile
 
@@ -94,14 +91,12 @@ def release_upgrade_file_lease(
     still_protected = any(
         lease.status == KnowledgeFSUpgradeFileLeaseStatus.ACTIVE and lease.expires_at > released_at for lease in leases
     )
-    if not cleanup_requested or still_protected or _legacy_document_references_file(session, upload_file_id):
+    if not cleanup_requested or still_protected:
         return False
     upload_file = session.get(UploadFile, upload_file_id)
     if upload_file is None:
         return False
-    storage.delete(upload_file.key)
-    session.delete(upload_file)
-    return True
+    return _reclaim_deferred_upload_file(session, upload_file)
 
 
 def cleanup_deferred_upgrade_files(
@@ -151,38 +146,35 @@ def cleanup_deferred_upgrade_files(
                 for lease in leases
             ):
                 continue
-            if _legacy_document_references_file(session, upload_file_id):
-                for lease in leases:
-                    lease.cleanup_requested_at = None
-                continue
             upload_file = session.get(UploadFile, upload_file_id)
             if upload_file is None:
                 for lease in leases:
                     lease.cleanup_requested_at = None
                 continue
-            storage.delete(upload_file.key)
-            session.delete(upload_file)
-            cleaned += 1
+            if _reclaim_deferred_upload_file(session, upload_file):
+                cleaned += 1
+            else:
+                for lease in leases:
+                    lease.cleanup_requested_at = None
     return cleaned
 
 
-def _legacy_document_references_file(session: Session, upload_file_id: str) -> bool:
-    candidates = session.scalars(
-        sa.select(Document.data_source_info).where(
-            Document.data_source_type == "upload_file",
-            Document.data_source_info.contains(upload_file_id),
-        )
+def _reclaim_deferred_upload_file(session: Session, upload_file: UploadFile) -> bool:
+    """Reclaim one deferred file only when no owner domain still references it."""
+
+    from repositories.file.upload_file_repository import UploadFileRepository
+    from services.file_adapters import build_upload_file_reclaimer
+
+    session_factory = sessionmaker(bind=session.get_bind())
+    files = UploadFileRepository(session_factory=session_factory)
+    reclaimer = build_upload_file_reclaimer(session_factory=session_factory, files=files)
+    deleted_ids = reclaimer.delete_unreferenced_files_in_session(
+        session,
+        tenant_id=upload_file.tenant_id,
+        file_ids=[upload_file.id],
+        delete_blob=storage.delete,
     )
-    for candidate in candidates:
-        if not candidate:
-            continue
-        try:
-            payload = json.loads(candidate)
-        except (JSONDecodeError, TypeError):
-            continue
-        if isinstance(payload, dict) and str(payload.get("upload_file_id") or "") == upload_file_id:
-            return True
-    return False
+    return upload_file.id in deleted_ids
 
 
 __all__ = [
