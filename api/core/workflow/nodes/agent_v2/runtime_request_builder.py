@@ -54,6 +54,7 @@ from core.app.llm import model_access
 from core.plugin.provider_identity import normalize_plugin_daemon_provider_identity
 from core.tools.entities.common_entities import I18nObjectDict
 from core.workflow.system_variables import SystemVariableKey, get_system_text, get_system_value
+from core.workflow.variable_prefixes import ROOT_VARIABLE_NODE_IDS
 from extensions.tracing import application_tracing_hooks
 from graphon.file import File, FileTransferMethod, FileType, file_manager
 from graphon.model_runtime.entities.message_entities import ImagePromptMessageContent
@@ -84,6 +85,7 @@ from services.agent.prompt_mentions import (
     build_soul_mention_resolver,
     expand_prompt_mentions,
     extract_workflow_node_output_selectors,
+    extract_workflow_variable_selectors,
     normalize_previous_node_output_selector,
     parse_prompt_mentions,
     workflow_previous_node_output_refs_from_selectors,
@@ -457,7 +459,11 @@ class WorkflowAgentRuntimeRequestBuilder:
             context.variable_pool,
             node_job.previous_node_output_refs,
         )
-        if not query and uploaded_files is None and not resolved_outputs:
+        resolved_variables = self._resolve_referenced_workflow_variables(
+            context.variable_pool,
+            node_job.workflow_prompt,
+        )
+        if not query and uploaded_files is None and not resolved_outputs and not resolved_variables:
             return ""
 
         lines.append("Workflow context loaded for this run:")
@@ -466,6 +472,11 @@ class WorkflowAgentRuntimeRequestBuilder:
 
         if uploaded_files is not None:
             lines.extend(("- Uploaded workflow files:", f"  - sys.files: {uploaded_files}"))
+
+        if resolved_variables:
+            lines.append("- Workflow variables:")
+            for item in resolved_variables:
+                lines.append(f"  - {item['label']}: {item['value']}")
 
         if resolved_outputs:
             lines.append("- Previous node outputs:")
@@ -518,6 +529,53 @@ class WorkflowAgentRuntimeRequestBuilder:
             label, value = self._resolve_previous_node_output(variable_pool, ref)
             resolved.append({"label": label, "value": self._summarize_value(value)})
         return resolved
+
+    def _resolve_referenced_workflow_variables(
+        self,
+        variable_pool: VariablePoolReader,
+        workflow_prompt: str,
+    ) -> list[dict[str, Any]]:
+        """Resolve root workflow variables referenced by the Agent task.
+
+        Preconditions: ``workflow_prompt`` is the persisted Agent task text and
+        ``variable_pool`` belongs to the current workflow run. Postconditions:
+        each distinct referenced ``sys``/``env``/``conversation`` selector is
+        returned once in task order with its summarized pool value, except
+        ``sys.query`` and ``sys.files`` which already have dedicated context
+        lines. A referenced root variable missing from the pool raises the
+        request-build error; no pool state is changed.
+        """
+        represented_selectors = {
+            ("sys", SystemVariableKey.QUERY.value),
+            ("sys", SystemVariableKey.FILES.value),
+        }
+        selectors = [
+            selector
+            for selector in dict.fromkeys(extract_workflow_variable_selectors(workflow_prompt))
+            if selector[0] in ROOT_VARIABLE_NODE_IDS and selector not in represented_selectors
+        ]
+        resolved: list[dict[str, Any]] = []
+        for selector in selectors:
+            label, value = self._resolve_workflow_variable(variable_pool, selector)
+            resolved.append({"label": label, "value": self._summarize_value(value)})
+        return resolved
+
+    @staticmethod
+    def _resolve_workflow_variable(variable_pool: VariablePoolReader, selector: tuple[str, ...]) -> tuple[str, Any]:
+        """Resolve one root workflow variable selector to its label and value.
+
+        Preconditions: ``selector`` has at least two parts and its head is a
+        root workflow variable namespace. Postconditions: the pool segment
+        value is returned unmodified; a missing segment raises the
+        request-build error and no pool state is changed.
+        """
+        segment = variable_pool.get(selector)
+        if segment is None:
+            raise WorkflowAgentRuntimeRequestBuildError(
+                "missing_workflow_variable",
+                f"Workflow Agent node cannot resolve workflow variable {'.'.join(selector)}.",
+            )
+        return ".".join(selector), segment.value
 
     @staticmethod
     def _resolve_previous_node_output(

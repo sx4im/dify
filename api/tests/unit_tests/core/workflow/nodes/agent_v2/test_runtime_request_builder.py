@@ -1712,6 +1712,46 @@ def test_scalar_previous_node_output_appears_in_workflow_context_section():
     assert "  - previous-node.text: Previous result" in user_prompt
 
 
+def test_referenced_root_workflow_variables_appear_in_workflow_context_section():
+    class RootVariablePool(FakeVariablePool):
+        def get(self, selector):
+            if list(selector) == ["sys", "user_id"]:
+                return StringSegment(value="user-42")
+            if list(selector) == ["conversation", "topic"]:
+                return StringSegment(value="billing")
+            return super().get(selector)
+
+    context = replace(_context(), variable_pool=RootVariablePool())
+    context.binding.node_job_config = WorkflowNodeJobConfig.model_validate(
+        {
+            "workflow_prompt": "Use {{#sys.user_id#}} and {{#conversation.topic#}} for {{#previous-node.text#}}.",
+        }
+    )
+
+    result = WorkflowAgentRuntimeRequestBuilder().build(context)
+
+    user_prompt = _workflow_user_prompt(result)
+
+    assert "- Workflow variables:" in user_prompt
+    assert "  - sys.user_id: user-42" in user_prompt
+    assert "  - conversation.topic: billing" in user_prompt
+    assert "  - previous-node.text: Previous result" in user_prompt
+
+
+def test_missing_referenced_root_workflow_variable_fails_request_build():
+    context = _context()
+    context.binding.node_job_config = WorkflowNodeJobConfig.model_validate(
+        {
+            "workflow_prompt": "Use {{#sys.user_id#}} before responding.",
+        }
+    )
+
+    with pytest.raises(WorkflowAgentRuntimeRequestBuildError) as exc_info:
+        WorkflowAgentRuntimeRequestBuilder().build(context)
+
+    assert exc_info.value.error_code == "missing_workflow_variable"
+
+
 def test_stale_previous_node_refs_are_ignored_when_workflow_prompt_has_no_frontend_markers():
     context = _context()
     context.binding.node_job_config = WorkflowNodeJobConfig.model_validate(
