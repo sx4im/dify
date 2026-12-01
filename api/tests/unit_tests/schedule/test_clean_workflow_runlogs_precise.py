@@ -332,3 +332,69 @@ def test_delete_batch_keeps_cascade_in_caller_transaction(
 
     with session_maker() as session:
         assert _row_ids(session) == (retained_rows if outcome == "commit" else original_rows)
+
+
+def test_delete_batch_keeps_conversation_with_surviving_message(
+    cleanup_module: ModuleType,
+    session_maker: sessionmaker[Session],
+) -> None:
+    with session_maker.begin() as session:
+        expired_run = _seed_batch(session)
+        conversation_id = session.scalars(select(Conversation.id)).one()
+        expired_message_id = session.scalars(select(Message.id)).one()
+        conversation = session.get(Conversation, conversation_id)
+        assert conversation is not None
+        recent_run_id = str(uuid4())
+        recent_message_id = str(uuid4())
+        session.add_all(
+            [
+                WorkflowRun(
+                    id=recent_run_id,
+                    tenant_id=str(uuid4()),
+                    app_id=conversation.app_id,
+                    workflow_id=str(uuid4()),
+                    type=WorkflowType.CHAT,
+                    triggered_from=WorkflowRunTriggeredFrom.APP_RUN,
+                    version="1",
+                    status=WorkflowExecutionStatus.SUCCEEDED,
+                    created_by_role=CreatorUserRole.ACCOUNT,
+                    created_by=str(uuid4()),
+                ),
+            ]
+        )
+        session.flush()
+        session.add(
+            Message(
+                id=recent_message_id,
+                app_id=conversation.app_id,
+                conversation_id=conversation_id,
+                workflow_run_id=recent_run_id,
+                _inputs={},
+                query="recent question",
+                message={},
+                answer="recent answer",
+                message_unit_price=Decimal(0),
+                answer_unit_price=Decimal(0),
+                currency="USD",
+                from_source=ConversationFromSource.CONSOLE,
+            )
+        )
+        session.flush()
+
+    repository = WorkflowRepositoryFactory.create_api_workflow_run_repository(session_maker)
+    with session_maker() as session:
+        assert cleanup_module._delete_batch(session, repository, [expired_run], attempt_count=0) is True
+        session.commit()
+
+    with session_maker() as session:
+        assert session.get(Conversation, conversation_id) is not None
+        assert session.get(Message, recent_message_id) is not None
+        assert session.get(Message, expired_message_id) is None
+        assert session.get(WorkflowRun, recent_run_id) is not None
+        assert session.get(WorkflowRun, expired_run.id) is None
+        variable_ids = set(
+            session.scalars(
+                select(ConversationVariable.id).where(ConversationVariable.conversation_id == conversation_id)
+            )
+        )
+        assert len(variable_ids) == 1

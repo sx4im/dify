@@ -138,11 +138,29 @@ def _delete_batch(
                 session.execute(delete(Message).where(Message.workflow_run_id.in_(workflow_run_ids)))
 
             if conversation_id_list:
-                session.execute(
-                    delete(ConversationVariable).where(ConversationVariable.conversation_id.in_(conversation_id_list))
+                # Only remove conversations whose messages are all gone. A conversation
+                # with a surviving newer message is still active and must keep its
+                # variables.
+                remaining_conversation_ids = set(
+                    session.scalars(
+                        select(Message.conversation_id)
+                        .where(Message.conversation_id.in_(conversation_id_list))
+                        .distinct()
+                    )
                 )
+                deletable_conversation_ids = [
+                    conversation_id
+                    for conversation_id in conversation_id_list
+                    if conversation_id not in remaining_conversation_ids
+                ]
+                if deletable_conversation_ids:
+                    session.execute(
+                        delete(ConversationVariable).where(
+                            ConversationVariable.conversation_id.in_(deletable_conversation_ids)
+                        )
+                    )
 
-                session.execute(delete(Conversation).where(Conversation.id.in_(conversation_id_list)))
+                    session.execute(delete(Conversation).where(Conversation.id.in_(deletable_conversation_ids)))
 
             def _delete_node_executions(active_session: Session, runs: Sequence[WorkflowRun]) -> tuple[int, int]:
                 run_ids = [run.id for run in runs]
