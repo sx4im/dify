@@ -2,8 +2,10 @@ import json
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from threading import Event
 from typing import override
 
 import pytest
@@ -244,6 +246,59 @@ def test_a_repeated_key_finds_the_first_job_without_launching_and_still_runs_aft
     assert again.record.id == first.record.id
     assert launches.count == 1
     assert after == ["first", "again"]
+
+
+@pytest.mark.parametrize("retry_start", [True, False], ids=["repeated-start", "wait-endpoint"])
+def test_wait_observes_an_annotation_reply_recorded_by_the_original_start(retry_start: bool) -> None:
+    harness = _harness()
+    opening = _opening(AppMode.ADVANCED_CHAT, key="annotation-reply")
+    first_reading = Event()
+    finish_first = Event()
+
+    def frames(_plan: RunPlan | None) -> Iterator[str]:
+        yield PING
+        first_reading.set()
+        assert finish_first.wait(timeout=5)
+        harness.results.messages[("a1", "msg-1")] = MessageResult(
+            message_id="msg-1", conversation_id="conv-1", answer="preset reply", saved=True
+        )
+        yield _data({"event": "message_end", "task_id": "task-1", "message_id": "msg-1", "conversation_id": "conv-1"})
+
+    def should_not_launch(_plan: RunPlan | None) -> Iterable[str]:
+        pytest.fail("an idempotent retry launched another run")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(_start, harness, frames, opening=opening, wait_seconds=WAIT_MAX_SECONDS)
+        try:
+            assert first_reading.wait(timeout=5)
+
+            def finish_during_wait(seconds: float) -> None:
+                finish_first.set()
+                assert first.result(timeout=5).status is JobStatus.SUCCEEDED
+                harness.clock.sleep(seconds)
+
+            retry_service = RunJobService(
+                store=harness.store,
+                results=harness.results,
+                tasks=harness.tasks,
+                run_time_limit=RUN_TIME_LIMIT,
+                paused_job_life=PAUSED_JOB_LIFE,
+                sleep=finish_during_wait,
+                monotonic=harness.clock.monotonic,
+                now=harness.clock.utc_now,
+            )
+            if retry_start:
+                retry = retry_service.start(opening, should_not_launch, wait_seconds=3, after_launch=lambda: None)
+            else:
+                pending = _start(harness, should_not_launch, opening=opening)
+                retry = retry_service.wait(OWNER, pending.record.id, wait_seconds=3)
+        finally:
+            finish_first.set()
+
+    fresh = harness.service.wait(OWNER, retry.record.id, wait_seconds=0)
+    assert (fresh.status, fresh.answer) == (JobStatus.SUCCEEDED, "preset reply")
+    assert (retry.status, retry.answer) == (fresh.status, fresh.answer)
+    assert harness.clock.slept == [POLL_INTERVAL_SECONDS]
 
 
 def test_a_keyed_job_id_follows_the_owner_and_the_key_and_an_unkeyed_one_is_new_each_time() -> None:

@@ -250,13 +250,15 @@ class GraphJobs:
         )
 
     def looks(self, record: JobRecord, deps: _Deps, *, stalled_before: datetime) -> _GraphLooks:
-        """Postcondition: looks that read record no more and the run row by id each time."""
+        """Postcondition: looks that read the run row by id each time, and re-read the record only while no run
+        row is visible."""
         return _GraphLooks(family=self, record=record, deps=deps, stalled_before=stalled_before)
 
 
 class _GraphLooks:
-    """One call's looks at a graph job: the record is read once, before; each look reads the run row by id, and the
-    pause row, the pending form and the message only when it needs them."""
+    """One call's looks at a graph job: the record is read once, before, and re-read on looks that find no run
+    row; each look reads the run row by id, and the pause row, the pending form and the message only when it
+    needs them."""
 
     def __init__(self, *, family: GraphJobs, record: JobRecord, deps: _Deps, stalled_before: datetime) -> None:
         self._family = family
@@ -287,6 +289,7 @@ class _GraphLooks:
             return _record_view(record)
         run = self._deps.results.run(tenant_id=record.owner.tenant_id, run_id=_run_id(record))
         if run is None:
+            self._refresh_record()
             return self._without_run()
         if self._stalled(run):
             return self._settle(JobFailure.RUN_STALLED)
@@ -308,6 +311,14 @@ class _GraphLooks:
         if not run.status.is_final:
             return view
         return self._with_answer(view, run)
+
+    def _refresh_record(self) -> None:
+        """Postcondition: the record is the store's latest while the store still holds the job, and unchanged
+        otherwise. A job answered without a run row, as a chatflow annotation reply is, records its ending only
+        in the store, so a waiter holding its first read would never see the job finish."""
+        stored = self._deps.store.get(self._record.key)
+        if stored is not None:
+            self._record = stored
 
     def _without_run(self) -> JobView:
         """View a job whose run row is not visible.
@@ -556,7 +567,8 @@ class RunJobService:
     def _wait_until(self, owner: JobOwner, job_id: str, deadline: float) -> JobView:
         """Look at the job once a second until it settles or the deadline passes.
 
-        Postcondition: the last look's view. The job's record is read once for the whole call.
+        Postcondition: the last look's view. The job's record is read once for the whole call, and re-read on
+        polls that find no run row, so an ending recorded only in the store is seen.
         """
         looks = self._looks(self._owned(owner, job_id))
         view = looks.look()
