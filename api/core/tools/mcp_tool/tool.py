@@ -320,6 +320,14 @@ class MCPTool(Tool):
                 "Forward-user-identity is enabled for this MCP provider but no end-user context was supplied."
             )
 
+        # End-user token issuance is app-scoped on the enterprise side;
+        # fail closed here instead of surfacing its 400.
+        if self._forwarding_requested and self._resolve_user_type() == "end_user" and not app_id:
+            raise ToolInvokeError(
+                "Forward-user-identity is enabled for this MCP provider but no app context was supplied "
+                "for the end user."
+            )
+
         headers = self.headers.copy() if self.headers else {}
         tool_parameters = self._handle_none_parameter(tool_parameters)
 

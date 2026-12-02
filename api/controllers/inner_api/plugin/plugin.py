@@ -397,6 +397,7 @@ class PluginInvokeToolApi(Resource):
                     tool_name=payload.tool,
                     tool_parameters=payload.tool_parameters,
                     credential_id=payload.credential_id,
+                    app_id=getattr(user_model, "app_id", None),
                 ),
             )
 

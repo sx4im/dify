@@ -338,6 +338,20 @@ class TestMcpToolCases:
             tool.invoke_remote_mcp_tool({}, user_id=None, app_id=None)
 
     @staticmethod
+    def test_invoke_remote_mcp_tool_fails_closed_when_end_user_app_id_missing(
+        config_overrides: Callable[..., None],
+    ) -> None:
+        """End-user token issuance is app-scoped on the enterprise side, so a
+        missing app_id must fail closed locally instead of surfacing the
+        enterprise 400 (issue_mcp_token failed: app_id is required)."""
+        tool = _build_forwarding_tool()
+        tool.runtime = ToolRuntime(tenant_id="tenant-1", invoke_from=InvokeFrom.WEB_APP)
+
+        config_overrides(DEPLOYMENT_EDITION=DeploymentEdition.ENTERPRISE)
+        with pytest.raises(ToolInvokeError, match="no app context"):
+            tool.invoke_remote_mcp_tool({}, user_id="eu-1", app_id=None)
+
+    @staticmethod
     def test_invoke_skips_forwarding_outside_enterprise_edition(config_overrides: Callable[..., None]) -> None:
         """Non-enterprise deployments treat the DB selector as a no-op: a stale
         `identity_mode="idp_token"` row must NOT raise (fail-closed) AND must

@@ -41,6 +41,7 @@ class PluginToolInvocationService:
         tool_name: str,
         tool_parameters: dict[str, Any],
         credential_id: str | None = None,
+        app_id: str | None = None,
     ) -> Generator[ToolInvokeMessage]:
         tool_runtime = ToolManager.get_tool_runtime_from_plugin(
             tool_type,
@@ -54,6 +55,12 @@ class PluginToolInvocationService:
             knowledge_retrieval=self._knowledge_retrieval,
         )
         response = ToolEngine.generic_invoke(
-            session, tool_runtime, tool_parameters, user_id, DifyWorkflowCallbackHandler(), workflow_call_depth=1
+            session,
+            tool_runtime,
+            tool_parameters,
+            user_id,
+            DifyWorkflowCallbackHandler(),
+            workflow_call_depth=1,
+            app_id=app_id,
         )
         return ToolFileMessageTransformer.transform_tool_invoke_messages(response, user_id=user_id, tenant_id=tenant_id)
