@@ -109,3 +109,76 @@ func setupModeTestService(t *testing.T, mode jobmode.Mode, status JobStatusName)
 	}
 	return service, persisted
 }
+
+func TestDeleteJobKeepsRowWhenArtifactRemovalFails(t *testing.T) {
+	service, row := setupModeTestService(t, jobmode.Stdio, StatusExited)
+	breakJobsDir(t, service)
+
+	if _, err := service.DeleteJob(row.JobID, false, 0); err == nil {
+		t.Fatal("DeleteJob succeeded, want artifact removal error")
+	}
+	if _, err := service.db.GetJob(row.JobID); err != nil {
+		t.Fatalf("job row missing after failed DeleteJob: %v", err)
+	}
+
+	restoreJobsDir(t, service, row.JobID)
+	resp, err := service.DeleteJob(row.JobID, false, 0)
+	if err != nil {
+		t.Fatalf("DeleteJob after restore: %v", err)
+	}
+	if !resp.Deleted {
+		t.Error("Deleted = false, want true")
+	}
+	if _, err := service.db.GetJob(row.JobID); err == nil {
+		t.Error("job row still present after DeleteJob")
+	}
+}
+
+func TestGCOnceKeepsRowWhenArtifactRemovalFails(t *testing.T) {
+	service, row := setupModeTestService(t, jobmode.Stdio, StatusExited)
+	if _, err := service.db.TransitionStatus(row.JobID, TransitionOpts{
+		AllowedFrom: []JobStatusName{StatusExited},
+		Target:      StatusExited,
+		EndedAt:     "2026-08-04T10:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	breakJobsDir(t, service)
+
+	if err := service.GCOnce(); err != nil {
+		t.Fatalf("GCOnce: %v", err)
+	}
+	if _, err := service.db.GetJob(row.JobID); err != nil {
+		t.Fatalf("job row missing after failed GC: %v", err)
+	}
+
+	restoreJobsDir(t, service, row.JobID)
+	if err := service.GCOnce(); err != nil {
+		t.Fatalf("GCOnce after restore: %v", err)
+	}
+	if _, err := service.db.GetJob(row.JobID); err == nil {
+		t.Error("job row still present after GC")
+	}
+}
+
+func breakJobsDir(t *testing.T, service *Service) {
+	t.Helper()
+	jobsDir := service.config.JobsDir()
+	if err := os.RemoveAll(jobsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jobsDir, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restoreJobsDir(t *testing.T, service *Service, jobID string) {
+	t.Helper()
+	jobsDir := service.config.JobsDir()
+	if err := os.Remove(jobsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(jobsDir, jobID), 0700); err != nil {
+		t.Fatal(err)
+	}
+}

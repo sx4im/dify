@@ -251,6 +251,14 @@ class ComposeEnvironmentTests(unittest.TestCase):
         self.assertEqual(postgres["environment"]["POSTGRES_PASSWORD"], "middleware-db-key")
         self.assertEqual(postgres["ports"][0]["published"], "15432")
         self.assertIn("max_connections=121", postgres["command"])
+        self.assertEqual(services["plugin_daemon"]["environment"]["FORCE_VERIFYING_SIGNATURE"], "true")
+
+        middleware_env = self.project / "middleware.env"
+        middleware_env.write_text(
+            middleware_env.read_text().replace("FORCE_VERIFYING_SIGNATURE=true", "FORCE_VERIFYING_SIGNATURE=false")
+        )
+        services = self.render("--env-file", "middleware.env", "-f", "docker-compose.middleware.yaml", "-p", "dify")
+        self.assertEqual(services["plugin_daemon"]["environment"]["FORCE_VERIFYING_SIGNATURE"], "false")
 
     def test_agent_sandbox_token_is_a_root_input_for_both_consumers(self):
         template = (DOCKER_DIR / "envs/core-services/dify-agent.defaults").read_text()

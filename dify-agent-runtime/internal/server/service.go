@@ -642,10 +642,12 @@ func (s *Service) DeleteJob(jobID string, force bool, graceSeconds float64) (*De
 	}
 
 	s.tmux.CleanupSession(jobID)
+	if err := os.RemoveAll(filepath.Join(s.config.JobsDir(), jobID)); err != nil {
+		return nil, err
+	}
 	if err := s.db.DeleteJob(jobID); err != nil {
 		return nil, err
 	}
-	_ = os.RemoveAll(filepath.Join(s.config.JobsDir(), jobID))
 	return &DeleteJobResponse{JobID: jobID, Deleted: true}, nil
 }
 
@@ -696,8 +698,10 @@ func (s *Service) GCOnce() error {
 			continue
 		}
 		s.tmux.CleanupSession(row.JobID)
+		if err := os.RemoveAll(filepath.Join(s.config.JobsDir(), row.JobID)); err != nil {
+			continue
+		}
 		_ = s.db.DeleteJob(row.JobID)
-		_ = os.RemoveAll(filepath.Join(s.config.JobsDir(), row.JobID))
 	}
 	return nil
 }
