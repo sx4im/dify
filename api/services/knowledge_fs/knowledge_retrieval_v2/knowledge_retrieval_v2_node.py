@@ -209,7 +209,7 @@ class KnowledgeRetrievalV2Node(Node[KnowledgeRetrievalV2NodeData]):
         started_at = time.perf_counter()
         usage = LLMUsage.empty_usage()
         try:
-            query = self._resolve_query()
+            query, query_input = self._resolve_query()
             run_context = DifyRunContext.model_validate(self.require_run_context_value(DIFY_RUN_CONTEXT_KEY))
             query_images, query_image_inputs = self._resolve_query_images(run_context)
             if not query and not query_images:
@@ -245,7 +245,7 @@ class KnowledgeRetrievalV2Node(Node[KnowledgeRetrievalV2NodeData]):
             )
             return NodeRunResult(
                 status=WorkflowNodeExecutionStatus.SUCCEEDED,
-                inputs={"query": query, **({"query_images": query_image_inputs} if query_image_inputs else {})},
+                inputs={"query": query_input, **({"query_images": query_image_inputs} if query_image_inputs else {})},
                 process_data={"knowledge_fs": metrics},
                 outputs={
                     "result": ArrayObjectSegment(value=result_items),
@@ -275,18 +275,21 @@ class KnowledgeRetrievalV2Node(Node[KnowledgeRetrievalV2NodeData]):
             WorkflowNodeExecutionMetadataKey.CURRENCY: usage.currency,
         }
 
-    def _resolve_query(self) -> str:
-        """Read a string or secret query without mutating the pool; absent text returns an empty string.
+    def _resolve_query(self) -> tuple[str, str]:
+        """Read a string or secret query without mutating the pool; absent text returns empty strings.
 
+        Returns the retrieval query and the value safe to persist in node
+        inputs. Secret queries keep their real value for retrieval only; the
+        persisted form is the masked segment log representation.
         Unsupported types and queries exceeding 16,000 characters raise a configuration error.
         """
 
         selector = self._node_data.query_variable_selector
         if not selector:
-            return ""
+            return "", ""
         variable = self.runtime_state.variable_pool.get(selector)
         if variable is None:
-            return ""
+            return "", ""
         if not isinstance(variable, (StringSegment, SecretSegment)):
             raise KnowledgeFSRetrievalConfigurationError("Agent Knowledge Base query variable must be a string")
         query = variable.value.strip()
@@ -294,7 +297,8 @@ class KnowledgeRetrievalV2Node(Node[KnowledgeRetrievalV2NodeData]):
             raise KnowledgeFSRetrievalConfigurationError(
                 "Agent Knowledge Base query variable must contain at most 16000 characters"
             )
-        return query
+        input_query = SecretSegment(value=query).log if isinstance(variable, SecretSegment) else query
+        return query, input_query
 
     def _resolve_query_images(
         self,

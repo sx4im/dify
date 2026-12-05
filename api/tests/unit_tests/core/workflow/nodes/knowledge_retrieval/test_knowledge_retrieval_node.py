@@ -48,8 +48,34 @@ def test_query_accepts_secret_environment_variable(mock_rag_retrieval: Recording
     result = node._run()
 
     assert result.status == WorkflowNodeExecutionStatus.SUCCEEDED
-    assert result.inputs["query"] == "What is Python?"
+    assert result.inputs["query"] == "What i************n?"
+    assert "What is Python?" not in str(result.inputs)
+    assert mock_rag_retrieval.requests[0][0].query == "What is Python?"
     assert result.outputs["result"] == ArrayObjectSegment(value=[])
+
+
+def test_string_query_is_persisted_unchanged(mock_rag_retrieval: RecordingKnowledgeRetriever) -> None:
+    pool = VariablePool()
+    pool.add(["start", "query"], StringSegment(value="What is Python?"))
+    node = KnowledgeRetrievalNode(
+        node_id="retrieval",
+        data=KnowledgeRetrievalNodeData(
+            title="Knowledge Retrieval",
+            type="knowledge-retrieval",
+            dataset_ids=[],
+            query_variable_selector=["start", "query"],
+            retrieval_mode="multiple",
+            multiple_retrieval_config=MultipleRetrievalConfig(top_k=5, reranking_enable=False),
+        ),
+        init_params=build_test_graph_init_params(),
+        runtime_state=RuntimeState(workflow_id="workflow", variable_pool=pool, start_at=time.perf_counter()),
+        retrieval=mock_rag_retrieval,
+    )
+
+    result = node._run()
+
+    assert result.status == WorkflowNodeExecutionStatus.SUCCEEDED
+    assert result.inputs["query"] == "What is Python?"
 
 
 def _source() -> Source:

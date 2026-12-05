@@ -514,7 +514,27 @@ def test_query_accepts_secret_environment_variable() -> None:
         runtime_state=runtime_state,
     )
 
-    assert node._resolve_query() == "camera"
+    assert node._resolve_query() == ("camera", "********************")
+
+
+def test_secret_query_is_masked_in_inputs_but_used_for_retrieval() -> None:
+    runtime_state = _runtime_state()
+    runtime_state.variable_pool.add(["env", "query"], SecretVariable(name="query", value="camera"))
+    service = RecordingCapabilityService(
+        {"space-a": _response(mode="fast", score=0.7, space="space-a", text="A")}
+    )
+    result = _node(
+        service=service,
+        spaces=["space-a"],
+        runtime_state=runtime_state,
+        node_data_overrides={"query_variable_selector": ["env", "query"]},
+    )._run()
+
+    assert result.status == WorkflowNodeExecutionStatus.SUCCEEDED
+    assert result.inputs["query"] == "********************"
+    assert "camera" not in str(result.inputs)
+    payload = service.calls[0]["payload"].model_dump(by_alias=True, exclude_none=True)  # type: ignore[attr-defined]
+    assert payload["query"] == "camera"
 
 
 def test_node_data_normalizes_space_ids_and_rejects_auto_or_unbounded_spaces() -> None:
