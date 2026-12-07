@@ -103,6 +103,40 @@ class TestCleanProcessor:
         expected = "Email  and visit "
         assert CleanProcessor.clean(text, process_rule) == expected
 
+    def test_clean_remove_urls_emails_keeps_cjk_text_after_url(self) -> None:
+        """CJK prose glued to a URL must survive URL removal (issue #47925)."""
+        process_rule = {"rules": {"pre_processing_rules": [{"id": "remove_urls_emails", "enabled": True}]}}
+
+        # Issue repro: CJK text following the URL was deleted with it
+        text = "官网地址https://dify.ai，欢迎访问。"
+        expected = "官网地址，欢迎访问。"
+        assert CleanProcessor.clean(text, process_rule) == expected
+
+        # Japanese: same over-deletion with a full-width comma
+        text = "詳細はhttps://example.com、こちらをご覧ください。"
+        expected = "詳細は、こちらをご覧ください。"
+        assert CleanProcessor.clean(text, process_rule) == expected
+
+        # IDN host is still a real URL and must be removed in full
+        text = "访问 https://例子.测试 获取"
+        expected = "访问  获取"
+        assert CleanProcessor.clean(text, process_rule) == expected
+
+        # Non-ASCII path is still part of the URL and must be removed in full
+        text = "见 https://example.com/路径/文件 详情"
+        expected = "见  详情"
+        assert CleanProcessor.clean(text, process_rule) == expected
+
+        # CJK punctuation inside a real URL is still removed with the URL
+        text = "查 https://example.com/search?q=你好，世界 结束"
+        expected = "查  结束"
+        assert CleanProcessor.clean(text, process_rule) == expected
+
+        # Trailing CJK punctuation after a path is prose and must be kept
+        text = "见 https://example.com/路径。结束"
+        expected = "见 。结束"
+        assert CleanProcessor.clean(text, process_rule) == expected
+
     def test_clean_preserve_markdown_links_and_images(self) -> None:
         """Test that markdown links and images are preserved when removing URLs."""
         process_rule = {"rules": {"pre_processing_rules": [{"id": "remove_urls_emails", "enabled": True}]}}

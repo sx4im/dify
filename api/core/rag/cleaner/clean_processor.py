@@ -1,6 +1,54 @@
 import re
 from typing import Any
 
+# CJK / full-width punctuation that can end a sentence in CJK prose. A URL
+# glued to such prose (no separating space) must not swallow the prose.
+_URL_TAIL_PUNCT_PATTERN = re.compile(r"[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]")
+# Characters that can appear in a URL authority (RFC 3986 authority set plus
+# Unicode letters so IDN hosts still match as one authority).
+_AUTHORITY_CHARS_PATTERN = re.compile(r"^[\w\-.:@~%\[\]!$&'()*+,;=]+")
+
+
+def _remove_url_match(match: re.Match[str]) -> str:
+    """Return the trailing part of a matched URL that is prose, not URL.
+
+    Precondition: ``match`` is a ``https?://\\S+`` match, so it starts with a
+    scheme and contains no whitespace.
+    Postcondition: the return value is the part of the match after the URL's
+    structural end ("" when the whole match is a URL). Concatenating the
+    removed URL prefix with the return value reproduces the original match,
+    so no input text is ever lost.
+    Invariant: a host never contains CJK/full-width punctuation, and CJK
+    punctuation inside the query/fragment of a URL stays part of the URL,
+    while CJK punctuation in the path ends the URL at that point.
+    """
+    url = match.group(0)
+    _, _, tail = url.partition("://")
+    cut = len(tail)
+    for sep in ("/", "?", "#"):
+        index = tail.find(sep)
+        if index != -1:
+            cut = min(cut, index)
+    authority, rest = tail[:cut], tail[cut:]
+    authority_match = _AUTHORITY_CHARS_PATTERN.match(authority)
+    if authority_match is None:
+        return url
+    if authority_match.end() < len(authority):
+        # Prose glued to the host (e.g. "https://dify.ai，欢迎访问。").
+        return authority[authority_match.end() :] + rest
+    # The path portion ends at the first "?" or "#"; CJK punctuation inside
+    # the query/fragment is part of the URL, but in the path it ends it.
+    path_end = len(rest)
+    for sep in ("?", "#"):
+        index = rest.find(sep)
+        if index != -1:
+            path_end = min(path_end, index)
+    path, suffix = rest[:path_end], rest[path_end:]
+    punct_match = _URL_TAIL_PUNCT_PATTERN.search(path)
+    if punct_match is not None:
+        return path[punct_match.start() :] + suffix
+    return ""
+
 
 class CleanProcessor:
     @classmethod
@@ -55,9 +103,10 @@ class CleanProcessor:
                     pattern = r"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)"
                     text = re.sub(pattern, "", text)
 
-                    # Now remove all remaining URLs
+                    # Now remove all remaining URLs, keeping CJK prose glued
+                    # to a URL (issue #47925) instead of swallowing it.
                     url_pattern = r"https?://\S+"
-                    text = re.sub(url_pattern, "", text)
+                    text = re.sub(url_pattern, _remove_url_match, text)
 
                     # Restore the Markdown links and images
                     for i, (link_type, text_or_alt, url) in enumerate(placeholders):
