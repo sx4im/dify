@@ -110,13 +110,55 @@ describe('post-login redirect utilities', () => {
     })
   })
 
-  it('should recover a valid device redirect from sessionStorage once', () => {
+  it('should return the same device redirect when resolved twice in one sign-in', () => {
     setPostLoginRedirect('/device?user_code=ABCD&sso_verified=true')
 
     expect(resolvePostLoginRedirect()).toEqual({
       kind: 'internal',
       href: '/device?user_code=ABCD&sso_verified=true',
     })
+    // The login form resolves on success and the still-mounted sign-in form
+    // resolves again once the reloaded profile marks the user logged in; the
+    // second resolve must return the same target, not the default '/'.
+    expect(resolvePostLoginRedirect()).toEqual({
+      kind: 'internal',
+      href: '/device?user_code=ABCD&sso_verified=true',
+    })
+    // The value is still one-shot across documents: it is gone from storage
+    // after the first read, so a reload never sees it again.
+    expect(sessionStorage.getItem(storageKey)).toBeNull()
+  })
+
+  it('should forget a consumed redirect when a new one is stored', () => {
+    setPostLoginRedirect('/device?user_code=ABCD')
+
+    expect(resolvePostLoginRedirect()).toEqual({
+      kind: 'internal',
+      href: '/device?user_code=ABCD',
+    })
+
+    setPostLoginRedirect('/device?user_code=WXYZ')
+
+    expect(resolvePostLoginRedirect()).toEqual({
+      kind: 'internal',
+      href: '/device?user_code=WXYZ',
+    })
+    expect(resolvePostLoginRedirect()).toEqual({
+      kind: 'internal',
+      href: '/device?user_code=WXYZ',
+    })
+  })
+
+  it('should return the default target after the stored redirect is cleared', () => {
+    setPostLoginRedirect('/device?user_code=ABCD')
+
+    expect(resolvePostLoginRedirect()).toEqual({
+      kind: 'internal',
+      href: '/device?user_code=ABCD',
+    })
+
+    setPostLoginRedirect(null)
+
     expect(resolvePostLoginRedirect()).toEqual({ kind: 'internal', href: '/' })
   })
 

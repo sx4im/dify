@@ -53,6 +53,9 @@ function validateDeviceRedirect(target: string): string | null {
 // Same-origin + exact-path whitelist prevents open-redirect.
 export function setPostLoginRedirect(value: string | null) {
   if (typeof window === 'undefined') return
+  // A newly stored redirect belongs to a new sign-in attempt, so forget any
+  // target an earlier attempt consumed in this document.
+  cachedDeviceRedirect = undefined
   if (value === null) {
     try {
       sessionStorage.removeItem(DEVICE_REDIRECT_KEY)
@@ -66,8 +69,19 @@ export function setPostLoginRedirect(value: string | null) {
   } catch {}
 }
 
+// The stored device redirect is consumed once per document, but one sign-in
+// can resolve it twice: the login form resolves it on success, and the
+// still-mounted sign-in form resolves it again once the reloaded profile
+// marks the user logged in. The second resolve must return the same target
+// instead of the default, or its router.replace('/') wins the race and drops
+// the user on the console home instead of /device. The value is still
+// removed from sessionStorage on first read, so a fresh document (reload,
+// new tab, or the document reset on logout) never sees it again.
+let cachedDeviceRedirect: string | null | undefined
+
 function getDeviceRedirect(): string | null {
   if (typeof window === 'undefined') return null
+  if (cachedDeviceRedirect !== undefined) return cachedDeviceRedirect
   let raw: string | null = null
   try {
     raw = sessionStorage.getItem(DEVICE_REDIRECT_KEY)
@@ -75,13 +89,24 @@ function getDeviceRedirect(): string | null {
   } catch {
     return null
   }
-  if (!raw) return null
+  if (!raw) {
+    cachedDeviceRedirect = null
+    return null
+  }
   try {
     const parsed = JSON.parse(raw)
-    if (typeof parsed?.target !== 'string' || typeof parsed?.ts !== 'number') return null
-    if (Date.now() - parsed.ts > DEVICE_TTL_MS) return null
-    return validateDeviceRedirect(parsed.target)
+    if (typeof parsed?.target !== 'string' || typeof parsed?.ts !== 'number') {
+      cachedDeviceRedirect = null
+      return null
+    }
+    if (Date.now() - parsed.ts > DEVICE_TTL_MS) {
+      cachedDeviceRedirect = null
+      return null
+    }
+    cachedDeviceRedirect = validateDeviceRedirect(parsed.target)
+    return cachedDeviceRedirect
   } catch {
+    cachedDeviceRedirect = null
     return null
   }
 }
