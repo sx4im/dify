@@ -73,6 +73,34 @@ after
         assert "# example comment" in nonempty_documents[0]
         assert nonempty_documents[1].startswith("\n\nNext\n")
 
+    def test_extract_recognises_indented_heading_after_list_contained_fence(
+        self, tmp_path: Path
+    ) -> None:
+        markdown = (
+            "Intro\n\n- ```sh\n  # This is a shell comment\n  ```\n\n"
+            "Outside the list.\n\n   ## Details\nMore text.\n"
+        )
+        markdown_file = tmp_path / "example.md"
+        markdown_file.write_text(markdown, encoding="utf-8")
+
+        documents = MarkdownExtractor(
+            file_path=str(markdown_file), encoding="utf-8", autodetect_encoding=False
+        ).extract()
+        nonempty_documents = [document.page_content for document in documents if document.page_content]
+
+        assert len(nonempty_documents) == 2
+        assert "# This is a shell comment" in nonempty_documents[0]
+        assert "Outside the list." in nonempty_documents[0]
+        assert nonempty_documents[1].startswith("\n\nDetails\n")
+
+    def test_markdown_to_tups_ignores_seven_hash_line(self) -> None:
+        markdown = "# Real\ntext\n####### not a heading\nmore\n"
+
+        tups = MarkdownExtractor(file_path="dummy_path").markdown_to_tups(markdown)
+
+        assert [header for header, _ in tups if header is not None] == ["Real"]
+        assert "####### not a heading" in tups[1][1]
+
     def test_markdown_to_tups_does_not_open_backtick_fence_with_backtick_in_info(self) -> None:
         markdown = "# Intro\n```py`thon\n# Next\nafter"
 

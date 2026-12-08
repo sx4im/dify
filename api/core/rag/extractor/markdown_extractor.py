@@ -61,7 +61,11 @@ class MarkdownExtractor(BaseExtractor):
         fence_length = 0
 
         for line in lines:
-            fence_match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+            # A fenced code block may sit inside a list item, e.g. "- ```sh".
+            # The fence run stays group 1 and the info string group 2.
+            fence_match = re.match(
+                r"^ {0,3}(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$", line
+            )
             if fence_marker is not None:
                 if (
                     fence_match
@@ -81,7 +85,9 @@ class MarkdownExtractor(BaseExtractor):
                     fence_length = len(marker)
                     current_text += line + "\n"
                     continue
-            header_match = re.match(r"^#+\s", line)
+            # ATX heading: up to 3 leading spaces, 1-6 hashes, then a space,
+            # tab, or end of line. Seven hashes is not a heading.
+            header_match = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", line)
             if header_match:
                 markdown_tups.append((current_header, current_text))
                 current_header = line
