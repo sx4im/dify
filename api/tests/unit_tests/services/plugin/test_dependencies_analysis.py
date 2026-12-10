@@ -306,6 +306,7 @@ class TestGenerateDependencies:
         install = MagicMock()
         install.source = source
         install.plugin_unique_identifier = identifier
+        install.plugin_id = identifier.split(":")[0]
         install.meta = meta or {}
         return install
 
@@ -318,7 +319,7 @@ class TestGenerateDependencies:
         )
         mock_installer_cls.return_value.fetch_plugin_installation_by_ids.return_value = [install]
 
-        result = DependenciesAnalysisService.generate_dependencies("t1", ["p1"])
+        result = DependenciesAnalysisService.generate_dependencies("t1", ["org/plugin"])
 
         assert len(result) == 1
         assert result[0].type == PluginDependencyType.Github
@@ -330,7 +331,7 @@ class TestGenerateDependencies:
         install = self._make_installation(PluginInstallationSource.Marketplace, "org/plugin:1.0.0@hash")
         mock_installer_cls.return_value.fetch_plugin_installation_by_ids.return_value = [install]
 
-        result = DependenciesAnalysisService.generate_dependencies("t1", ["p1"])
+        result = DependenciesAnalysisService.generate_dependencies("t1", ["org/plugin"])
 
         assert result[0].type == PluginDependencyType.Marketplace
 
@@ -339,7 +340,7 @@ class TestGenerateDependencies:
         install = self._make_installation(PluginInstallationSource.Package, "org/plugin:1.0.0@hash")
         mock_installer_cls.return_value.fetch_plugin_installation_by_ids.return_value = [install]
 
-        result = DependenciesAnalysisService.generate_dependencies("t1", ["p1"])
+        result = DependenciesAnalysisService.generate_dependencies("t1", ["org/plugin"])
 
         assert result[0].type == PluginDependencyType.Package
 
@@ -349,7 +350,21 @@ class TestGenerateDependencies:
         mock_installer_cls.return_value.fetch_plugin_installation_by_ids.return_value = [install]
 
         with pytest.raises(ValueError, match="remote plugin"):
-            DependenciesAnalysisService.generate_dependencies("t1", ["p1"])
+            DependenciesAnalysisService.generate_dependencies("t1", ["org/plugin"])
+
+    @patch("services.plugin.dependencies_analysis.PluginInstaller")
+    def test_uninstalled_identifier_is_kept_as_marketplace_dependency(self, mock_installer_cls: MagicMock) -> None:
+        install = self._make_installation(PluginInstallationSource.Marketplace, "org/installed:1.0.0@hash")
+        mock_installer_cls.return_value.fetch_plugin_installation_by_ids.return_value = [install]
+
+        result = DependenciesAnalysisService.generate_dependencies("t1", ["org/missing", "org/installed"])
+
+        assert len(result) == 2
+        assert {dep.value.plugin_unique_identifier for dep in result} == {
+            "org/installed:1.0.0@hash",
+            "org/missing",
+        }
+        assert all(dep.type == PluginDependencyType.Marketplace for dep in result)
 
     @patch("services.plugin.dependencies_analysis.PluginInstaller")
     def test_deduplicates_input_ids(self, mock_installer_cls: MagicMock) -> None:

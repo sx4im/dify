@@ -227,6 +227,21 @@ class DependenciesAnalysisService:
             else:
                 raise UndeclarablePluginError(f"Unknown plugin source: {plugin.source}")
 
+        # An identifier with no installed record is still a declared
+        # dependency: keep it instead of silently dropping it, so an
+        # export does not hide what the importing workspace has to
+        # install. Marketplace is the default declaration, following
+        # generate_latest_dependencies.
+        installed_ids = {plugin.plugin_id for plugin in plugins}
+        for identifier in dependencies:
+            if identifier not in installed_ids:
+                result.append(
+                    PluginDependency(
+                        type=PluginDependencyType.Marketplace,
+                        value=PluginDependency.Marketplace(marketplace_plugin_unique_identifier=identifier),
+                    )
+                )
+
         return result
 
     @classmethod

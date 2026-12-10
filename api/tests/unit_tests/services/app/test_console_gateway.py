@@ -661,7 +661,11 @@ def test_real_dsl_export_releases_connection_before_plugin_request(
         else:
             exported = yaml.safe_load(export())
             assert exported["app"]["mode"] == mode
-            assert exported["dependencies"] == []
+            # An uninstalled dependency is still declared, so the
+            # importing workspace knows what to install.
+            assert [dep["value"]["marketplace_plugin_unique_identifier"] for dep in exported["dependencies"]] == [
+                "langgenius/openai"
+            ]
         assert len(calls) == 1
         assert not checked_out
     finally:
