@@ -109,6 +109,7 @@ from services.icon_configuration import (
 )
 from services.knowledge_fs.knowledge_retrieval_v2.validation import missing_control_space_ids
 from services.plugin.dependencies_analysis import DependenciesAnalysisService
+from services.workflow.graph_check import GRAPH_MODES, check_graph
 from services.workflow.graph_diff import draft_token
 from services.workflow_draft_variable_service import WorkflowDraftVariableService
 from services.workflow_service import WorkflowService
@@ -444,6 +445,10 @@ class AppDslService:
 
                 self._validate_workflow_overwrite(app, data)
 
+            # Report node-schema problems the runtime validator would
+            # reject, as import warnings instead of refusing the import.
+            self._warn_on_graph_issues(data)
+
             # If major version mismatch, store import info in Redis
             if status == ImportStatus.PENDING:
                 tenant_id = account.current_tenant_id
@@ -769,6 +774,36 @@ class AppDslService:
                 del configurations[key]
                 dropped = True
         return dropped
+
+    def _warn_on_graph_issues(self, data: dict[str, Any]) -> None:
+        """Report node-schema problems the runtime validator would reject.
+
+        The console import chain never ran a graph check, so a DSL with a
+        node the runtime rejects imported silently and failed later. Each
+        issue becomes an import warning; the import itself still goes
+        through. Workflow and advanced-chat apps only; other modes have
+        no workflow graph to check.
+        """
+        app_mode = dsl_app_mode(data)
+        if app_mode not in GRAPH_MODES:
+            return
+        workflow = data.get("workflow")
+        graph = workflow.get("graph") if isinstance(workflow, Mapping) else None
+        if not isinstance(graph, Mapping):
+            return
+        try:
+            issues = check_graph(graph, mode=app_mode)
+        except Exception:
+            logger.warning("Skipping import graph check", exc_info=True)
+            return
+        for issue in issues:
+            self._warnings.append(
+                DslImportWarning(
+                    code=issue.code,
+                    path="/".join(str(part) for part in issue.loc),
+                    message=issue.message,
+                )
+            )
 
     def _lock_draft_matching(self, *, app: App | None, draft_hash: str) -> Workflow:
         """Lock the draft the caller exported, or raise DraftChangedError when it has moved on.

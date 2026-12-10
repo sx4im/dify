@@ -40,7 +40,7 @@ from services.agent.roster_package_entities import PackageIcon
 from services.app_dsl_service import AppDslService, PendingData
 from services.app_package_service import PreparedAppPackage
 from services.entities.app_list_entities import AppListMode
-from services.entities.dsl_entities import ImportStatus
+from services.entities.dsl_entities import Import, ImportStatus
 from services.entities.feature_entities import FeatureModel, LimitationModel
 from services.entities.site_dsl import SiteDsl
 from services.errors.app import AppImportListModeMismatchError, DraftChangedError, WorkflowNotFoundError
@@ -487,6 +487,71 @@ def test_confirm_import_drops_null_tool_configurations(
 
     assert result.status == ImportStatus.COMPLETED, result.error
     assert _imported_tool_configurations(imported) == {"keep": "yes"}
+
+
+def _unknown_node_dsl(*, mode: str) -> str:
+    graph = {
+        "nodes": [
+            {"id": "start", "data": {"type": "start", "title": "Start", "variables": []}},
+            {"id": "bad", "data": {"type": "no-such-node", "title": "Bad"}},
+            {"id": "end", "data": {"type": "end", "title": "End", "outputs": []}},
+        ],
+        "edges": [],
+    }
+    return yaml.safe_dump(
+        {
+            "version": CURRENT_APP_DSL_VERSION,
+            "kind": "app",
+            "app": {"name": "Imported", "mode": mode},
+            "workflow": {"graph": graph},
+        }
+    )
+
+
+def _import_with_stubbed_create(
+    monkeypatch: pytest.MonkeyPatch, session: Session, *, yaml_content: str
+) -> Import:
+    monkeypatch.setattr(
+        "services.app_dsl_service.WorkflowDraftVariableService.delete_app_workflow_variables",
+        lambda *_args, **_kwargs: None,
+    )
+    service = AppDslService(session)
+
+    def create_or_update(**_kwargs: object) -> App:
+        return _app(mode=AppMode.WORKFLOW)
+
+    monkeypatch.setattr(service, "_create_or_update_app", create_or_update)
+    return service.import_app(account=_account(), import_mode="yaml-content", yaml_content=yaml_content)
+
+
+def test_import_app_warns_on_node_schema_problems(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
+    result = _import_with_stubbed_create(monkeypatch, sqlite_session, yaml_content=_unknown_node_dsl(mode="workflow"))
+
+    assert result.status == ImportStatus.COMPLETED_WITH_WARNINGS, result.error
+    assert len(result.warnings) == 1
+    assert result.warnings[0].code == "unknown_node_type"
+    assert result.warnings[0].path == "nodes/bad/data/type"
+    assert "no-such-node" in result.warnings[0].message
+
+
+def test_import_graph_check_ignores_dropped_null_tool_configurations(
+    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+) -> None:
+    result = _import_with_stubbed_create(
+        monkeypatch,
+        sqlite_session,
+        yaml_content=_null_tool_configuration_dsl(version=CURRENT_APP_DSL_VERSION),
+    )
+
+    assert result.status == ImportStatus.COMPLETED, result.error
+    assert result.warnings == []
+
+
+def test_import_graph_check_skips_non_workflow_modes(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
+    result = _import_with_stubbed_create(monkeypatch, sqlite_session, yaml_content=_unknown_node_dsl(mode="chat"))
+
+    assert result.status == ImportStatus.COMPLETED, result.error
+    assert result.warnings == []
 
 
 def test_import_app_rejects_oversized_yaml_content_before_parsing(
