@@ -145,7 +145,7 @@ class TestMCPClient:
         )
 
         # Verify session was created
-        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream)
+        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream, read_timeout_seconds=None)
         mock_session.initialize.assert_called_once()
         assert client._session == mock_session
 
@@ -173,7 +173,7 @@ class TestMCPClient:
         )
 
         # Verify session was created
-        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream)
+        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream, read_timeout_seconds=None)
         mock_session.initialize.assert_called_once()
         assert client._session == mock_session
 
@@ -340,8 +340,9 @@ class TestMCPClient:
         client = MCPClient(server_url="http://test.example.com")
         client.connect_server(mock_streamable_client, "mcp")
 
-        # Verify correct streams were passed
-        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream)
+        # Verify correct streams were passed, with no session read timeout
+        # when the client has no configured request timeout.
+        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream, read_timeout_seconds=None)
         mock_session.initialize.assert_called_once()
 
     @patch("core.mcp.mcp_client.sse_client")
@@ -359,8 +360,33 @@ class TestMCPClient:
         client = MCPClient(server_url="http://test.example.com")
         client.connect_server(mock_sse_client, "sse")
 
-        # Verify correct streams were passed
-        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream)
+        # Verify correct streams were passed, with no session read timeout
+        # when the client has no configured request timeout.
+        mock_client_session.assert_called_once_with(mock_read_stream, mock_write_stream, read_timeout_seconds=None)
+        mock_session.initialize.assert_called_once()
+
+    @patch("core.mcp.mcp_client.streamablehttp_client")
+    @patch("core.mcp.mcp_client.ClientSession")
+    def test_connect_server_mcp_passes_provider_timeout(self, mock_client_session, mock_streamable_client):
+        """The provider request timeout doubles as the session read timeout."""
+        mock_read_stream = Mock()
+        mock_write_stream = Mock()
+        mock_client_context = Mock()
+        mock_streamable_client.return_value.__enter__.return_value = (
+            mock_read_stream,
+            mock_write_stream,
+            mock_client_context,
+        )
+
+        mock_session = Mock()
+        mock_client_session.return_value.__enter__.return_value = mock_session
+
+        client = MCPClient(server_url="http://test.example.com", timeout=30)
+        client.connect_server(mock_streamable_client, "mcp")
+
+        mock_client_session.assert_called_once_with(
+            mock_read_stream, mock_write_stream, read_timeout_seconds=timedelta(seconds=30)
+        )
         mock_session.initialize.assert_called_once()
 
     def test_context_manager_enter(self):

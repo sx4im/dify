@@ -2,6 +2,7 @@ import logging
 import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack
+from datetime import timedelta
 from types import TracebackType
 from typing import Any
 from urllib.parse import urlparse
@@ -110,7 +111,13 @@ class MCPClient:
         else:  # sse_client
             streams = self._exit_stack.enter_context(streams_context)
 
-        session_context = ClientSession(*streams)
+        # The provider-configured request timeout doubles as the session read
+        # timeout, so a tool call that never gets a response is abandoned
+        # (with a notifications/cancelled) instead of blocking forever.
+        session_context = ClientSession(
+            *streams,
+            read_timeout_seconds=timedelta(seconds=self.timeout) if self.timeout is not None else None,
+        )
         self._session = self._exit_stack.enter_context(session_context)
         self._session.initialize()
 

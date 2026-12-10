@@ -203,7 +203,9 @@ def test_send_request_retry_loop_coverage(streams: Streams) -> None:
             root = msg.message.root
             assert isinstance(root, JSONRPCRequest)
             req_id = root.id
-            time.sleep(0.2)
+            # Arrives after the first 1s poll expires but well before the 3s
+            # deadline, so the retry loop is exercised without timing out.
+            time.sleep(1.2)
             response = JSONRPCResponse(jsonrpc="2.0", id=req_id, result={"result": "slow"})
             read_stream.put(SessionMessage(message=JSONRPCMessage(response)))
         except BaseException:
@@ -215,8 +217,10 @@ def test_send_request_retry_loop_coverage(streams: Streams) -> None:
     t.start()
 
     with session:
-        result = session.send_request(request, MockResult, request_read_timeout_seconds=timedelta(seconds=0.1))
+        result = session.send_request(request, MockResult, request_read_timeout_seconds=timedelta(seconds=3))
         assert result.result == "slow"
+        # A response arrived, so no cancellation was sent for this request.
+        assert write_stream.empty()
     t.join(timeout=1)
 
 
@@ -634,11 +638,81 @@ def test_base_methods_noop(streams: Streams) -> None:
 def test_send_request_session_timeout_retry_6(streams: Streams) -> None:
     read_stream, write_stream = streams
     session = MockSession(
-        read_stream, write_stream, ReceiveRequest, ReceiveNotification, read_timeout_seconds=timedelta(seconds=0.1)
+        read_stream, write_stream, ReceiveRequest, ReceiveNotification, read_timeout_seconds=timedelta(seconds=10)
     )
 
     request = MockRequest(method="test", params=MockRequestParams(name="world"))
 
-    with patch.object(session, "check_receiver_status", side_effect=[None, RuntimeError("timeout_broken")]):
+    # First poll: receiver alive. Second poll: receiver failed. Third call is
+    # the cancellation send on the way out, which must still succeed.
+    with patch.object(session, "check_receiver_status", side_effect=[None, RuntimeError("timeout_broken"), None]):
         with pytest.raises(RuntimeError, match="timeout_broken"):
             session.send_request(request, MockResult)
+
+    # The abandoned request is cancelled for the server.
+    frames = []
+    while not write_stream.empty():
+        frames.append(write_stream.get_nowait())
+    cancelled = [
+        f
+        for f in frames
+        if isinstance(f.message.root, JSONRPCNotification) and f.message.root.method == "notifications/cancelled"
+    ]
+    assert len(cancelled) == 1
+    assert cancelled[0].message.root.params["requestId"] == 0
+
+
+@pytest.mark.timeout(5)
+def test_send_request_times_out_and_cancels(streams: Streams) -> None:
+    read_stream, write_stream = streams
+    session = MockSession(read_stream, write_stream, ReceiveRequest, ReceiveNotification)
+    request = MockRequest(method="test", params=MockRequestParams(name="world"))
+
+    start = time.monotonic()
+    with session:
+        with pytest.raises(TimeoutError, match="Timed out waiting for response to request 0"):
+            session.send_request(request, MockResult, request_read_timeout_seconds=timedelta(seconds=0.5))
+    elapsed = time.monotonic() - start
+    assert 0.4 <= elapsed < 3.0
+
+    frames = []
+    while not write_stream.empty():
+        frame = write_stream.get_nowait()
+        if frame is not None:
+            frames.append(frame)
+    cancelled = [
+        f
+        for f in frames
+        if isinstance(f.message.root, JSONRPCNotification) and f.message.root.method == "notifications/cancelled"
+    ]
+    assert len(cancelled) == 1
+    assert cancelled[0].message.root.params == {"requestId": 0, "reason": "Request timed out"}
+    assert session._response_streams == {}
+
+
+@pytest.mark.timeout(5)
+def test_send_request_session_timeout_enforced(streams: Streams) -> None:
+    read_stream, write_stream = streams
+    session = MockSession(
+        read_stream, write_stream, ReceiveRequest, ReceiveNotification, read_timeout_seconds=timedelta(seconds=0.5)
+    )
+    request = MockRequest(method="test", params=MockRequestParams(name="world"))
+
+    start = time.monotonic()
+    with session:
+        with pytest.raises(TimeoutError, match="Timed out waiting for response to request 0"):
+            session.send_request(request, MockResult)
+    elapsed = time.monotonic() - start
+    assert 0.4 <= elapsed < 3.0
+
+
+@pytest.mark.timeout(5)
+def test_send_request_cancel_failure_does_not_mask_timeout(streams: Streams) -> None:
+    read_stream, write_stream = streams
+    session = MockSession(read_stream, write_stream, ReceiveRequest, ReceiveNotification)
+    request = MockRequest(method="test", params=MockRequestParams(name="world"))
+
+    with session:
+        with patch.object(session, "_send_cancelled_notification", side_effect=RuntimeError("send failed")):
+            with pytest.raises(TimeoutError, match="Timed out waiting for response to request 0"):
+                session.send_request(request, MockResult, request_read_timeout_seconds=timedelta(seconds=0.3))

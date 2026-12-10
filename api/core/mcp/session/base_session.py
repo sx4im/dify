@@ -1,10 +1,11 @@
 import logging
 import queue
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from datetime import timedelta
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Self, cast
 
 from httpx import HTTPStatusError
 from pydantic import BaseModel
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 from core.mcp.error import MCPAuthError, MCPConnectionError
 from core.mcp.types import (
     CancelledNotification,
+    CancelledNotificationParams,
     ClientNotification,
     ClientRequest,
     ClientResult,
@@ -208,6 +210,16 @@ class BaseSession[
         response contains an error. If a request read timeout is provided, it
         will take precedence over the session read timeout.
 
+        The timeout is an overall deadline for the response, not a poll
+        interval: the receiver is polled at DEFAULT_RESPONSE_READ_TIMEOUT
+        while the deadline is pending, and once it expires the session sends
+        a notifications/cancelled for the request and raises TimeoutError.
+        If no timeout is configured, reading never times out. A request
+        abandoned for any other reason (receiver failure, interruption)
+        also sends notifications/cancelled best-effort, so the server can
+        abort the in-flight execution instead of running it for a client
+        that already gave up on the response.
+
         Do not use this method to emit notifications! Use send_notification()
         instead.
         """
@@ -219,6 +231,10 @@ class BaseSession[
         response_queue: queue.Queue[JSONRPCResponse | JSONRPCError | HTTPStatusError | None] = queue.Queue()
         self._response_streams[request_id] = response_queue
 
+        request_sent = False
+        response_received = False
+        cancel_reason: str | None = None
+
         try:
             jsonrpc_request = JSONRPCRequest(
                 jsonrpc="2.0",
@@ -227,14 +243,24 @@ class BaseSession[
             )
 
             self._write_stream.put(SessionMessage(message=JSONRPCMessage(jsonrpc_request), metadata=metadata))
-            timeout = DEFAULT_RESPONSE_READ_TIMEOUT
+            request_sent = True
+            total_timeout: float | None = None
             if request_read_timeout_seconds is not None:
-                timeout = request_read_timeout_seconds.total_seconds()
+                total_timeout = request_read_timeout_seconds.total_seconds()
             elif self._session_read_timeout_seconds is not None:
-                timeout = self._session_read_timeout_seconds.total_seconds()
+                total_timeout = self._session_read_timeout_seconds.total_seconds()
+            deadline = time.monotonic() + total_timeout if total_timeout is not None else None
             while True:
+                poll = DEFAULT_RESPONSE_READ_TIMEOUT
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        cancel_reason = "Request timed out"
+                        raise TimeoutError(f"Timed out waiting for response to request {request_id}")
+                    poll = min(poll, remaining)
                 try:
-                    response_or_error = response_queue.get(timeout=timeout)
+                    response_or_error = response_queue.get(timeout=poll)
+                    response_received = True
                     break
                 except queue.Empty:
                     self.check_receiver_status()
@@ -267,7 +293,30 @@ class BaseSession[
                     return result_type.model_validate(response_or_error.result)
 
         finally:
+            if request_sent and not response_received:
+                try:
+                    self._send_cancelled_notification(request_id, cancel_reason)
+                except Exception:
+                    # The timeout or interruption error must not be masked by
+                    # a failure to notify the server.
+                    logger.warning("Failed to send cancellation notification for request %s", request_id, exc_info=True)
             self._response_streams.pop(request_id, None)
+
+    def _send_cancelled_notification(self, request_id: RequestId, reason: str | None = None) -> None:
+        """Emit a notifications/cancelled for a request the session stopped waiting for.
+
+        Lets the server abort the in-flight execution instead of running it to
+        completion for a client that already gave up on the response.
+        """
+        self.send_notification(
+            # Both client and server notification unions include
+            # CancelledNotification, and only its serialized form is used.
+            cast(
+                SendNotificationT,
+                CancelledNotification(params=CancelledNotificationParams(requestId=request_id, reason=reason)),
+            ),
+            related_request_id=request_id,
+        )
 
     def send_notification(
         self,
