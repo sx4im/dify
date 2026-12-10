@@ -399,6 +399,96 @@ def test_extract_model_config_dependencies_skips_workspace_tool_providers() -> N
     assert AppDslService._extract_dependencies_from_model_config(model_config) == ["langgenius/time"]
 
 
+def _null_tool_configuration_dsl(*, version: str) -> str:
+    tool_data = _tool_node_data(provider_type="plugin", provider_id="acme/tool/provider", plugin_id="acme/tool")
+    tool_data["tool_configurations"] = {"generate_summary": None, "keep": "yes"}
+    graph = {
+        "nodes": [
+            {"id": "start", "data": {"type": "start", "title": "Start", "variables": []}},
+            {"id": "tool", "data": tool_data},
+            {"id": "end", "data": {"type": "end", "title": "End", "outputs": []}},
+        ],
+        "edges": [],
+    }
+    return yaml.safe_dump(
+        {
+            "version": version,
+            "kind": "app",
+            "app": {"name": "Imported", "mode": "workflow"},
+            "workflow": {"graph": graph},
+        }
+    )
+
+
+def _imported_tool_configurations(imported: list[dict[str, object]]) -> dict[str, object]:
+    assert len(imported) == 1
+    workflow = cast("dict[str, object]", imported[0]["workflow"])
+    graph = cast("dict[str, object]", workflow["graph"])
+    nodes = cast("list[dict[str, object]]", graph["nodes"])
+    tool_data = cast("dict[str, object]", nodes[1]["data"])
+    return cast("dict[str, object]", tool_data["tool_configurations"])
+
+
+def test_import_app_drops_null_tool_configurations(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
+    monkeypatch.setattr(
+        "services.app_dsl_service.WorkflowDraftVariableService.delete_app_workflow_variables",
+        lambda *_args, **_kwargs: None,
+    )
+    service = AppDslService(sqlite_session)
+    imported: list[dict[str, object]] = []
+
+    def create_or_update(**kwargs: object) -> App:
+        imported.append(cast("dict[str, object]", kwargs["data"]))
+        return _app(mode=AppMode.WORKFLOW)
+
+    monkeypatch.setattr(service, "_create_or_update_app", create_or_update)
+
+    result = service.import_app(
+        account=_account(),
+        import_mode="yaml-content",
+        yaml_content=_null_tool_configuration_dsl(version=CURRENT_APP_DSL_VERSION),
+    )
+
+    assert result.status == ImportStatus.COMPLETED, result.error
+    assert _imported_tool_configurations(imported) == {"keep": "yes"}
+
+
+def test_confirm_import_drops_null_tool_configurations(
+    monkeypatch: pytest.MonkeyPatch, unbound_session: Session
+) -> None:
+    pending_imports: dict[str, str] = {}
+    monkeypatch.setattr(
+        "services.app_dsl_service.redis_client.setex",
+        lambda key, _expiry, value: pending_imports.__setitem__(key, value),
+    )
+    monkeypatch.setattr("services.app_dsl_service.redis_client.get", pending_imports.get)
+    monkeypatch.setattr("services.app_dsl_service.redis_client.delete", pending_imports.pop)
+    monkeypatch.setattr(
+        "services.app_dsl_service.WorkflowDraftVariableService.delete_app_workflow_variables",
+        lambda *_args, **_kwargs: None,
+    )
+    service = AppDslService(unbound_session)
+    imported: list[dict[str, object]] = []
+
+    def create_or_update(**kwargs: object) -> App:
+        imported.append(cast("dict[str, object]", kwargs["data"]))
+        return _app(mode=AppMode.WORKFLOW)
+
+    monkeypatch.setattr(service, "_create_or_update_app", create_or_update)
+
+    pending = service.import_app(
+        account=_account(),
+        import_mode="yaml-content",
+        yaml_content=_null_tool_configuration_dsl(version="99.0.0"),
+    )
+    assert pending.status == ImportStatus.PENDING
+
+    result = service.confirm_import(import_id=pending.id, account=_account())
+
+    assert result.status == ImportStatus.COMPLETED, result.error
+    assert _imported_tool_configurations(imported) == {"keep": "yes"}
+
+
 def test_import_app_rejects_oversized_yaml_content_before_parsing(
     monkeypatch: pytest.MonkeyPatch, unbound_session: Session
 ) -> None:

@@ -363,6 +363,13 @@ class AppDslService:
                     error="Invalid YAML format: content must be a mapping",
                 )
 
+            # A null tool configuration only means "unset", but the runtime
+            # validator rejects None values, so drop them on import. Re-dump
+            # the stored YAML so a pending import confirms with the same
+            # normalized content.
+            if self._drop_null_tool_configurations(data):
+                content = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+
             original_top_level_keys = [key for key in data if isinstance(key, str)]
 
             # Validate and fix DSL version
@@ -734,6 +741,34 @@ class AppDslService:
         nodes = data.get("workflow", {}).get("graph", {}).get("nodes", [])
         if any(node.get("data", {}).get("type") in invalid_types for node in nodes):
             raise ValueError("Workflow contains node types incompatible with the target App")
+
+    @staticmethod
+    def _drop_null_tool_configurations(data: dict[str, Any]) -> bool:
+        """Drop explicit nulls from tool node configurations.
+
+        A null entry only means "unset", but the runtime validator rejects
+        None values, so a tool node imported with one fails at run time.
+        Returns True when anything was dropped.
+        """
+        workflow = data.get("workflow")
+        graph = workflow.get("graph") if isinstance(workflow, Mapping) else None
+        nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
+        if not isinstance(nodes, list):
+            return False
+        dropped = False
+        for node in nodes:
+            if not isinstance(node, Mapping):
+                continue
+            node_data = node.get("data")
+            if not isinstance(node_data, Mapping) or node_data.get("type") != "tool":
+                continue
+            configurations = node_data.get("tool_configurations")
+            if not isinstance(configurations, dict):
+                continue
+            for key in [key for key, value in configurations.items() if value is None]:
+                del configurations[key]
+                dropped = True
+        return dropped
 
     def _lock_draft_matching(self, *, app: App | None, draft_hash: str) -> Workflow:
         """Lock the draft the caller exported, or raise DraftChangedError when it has moved on.
