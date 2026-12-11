@@ -938,3 +938,119 @@ def test_iter_events_does_not_replay_terminal_event_at_cursor(terminal_type: str
             await events.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("terminal_type", ["run_succeeded", "run_failed", "run_cancelled"])
+def test_iter_events_ends_for_finalized_run_at_terminal_cursor(terminal_type: str) -> None:
+    redis = FakeRedis()
+    store = RedisRunStore(redis, prefix="test")  # pyright: ignore[reportArgumentType]
+
+    async def scenario() -> list[str]:
+        record = await store.create_run()
+        events_key = f"test:runs:{record.run_id}:events"
+        terminal = _terminal_event(terminal_type, record.run_id)
+        terminal_id = redis._append_stream_entry(
+            events_key,
+            {"payload": RUN_EVENT_ADAPTER.dump_json(terminal, exclude={"id"}).decode()},
+        )
+        status = terminal_type.removeprefix("run_")
+        finalized = record.model_copy(update={"status": status})
+        await redis.set(run_record_key("test", record.run_id), finalized.model_dump_json(), ex=3600)
+        redis.commands.clear()
+
+        async def collect_events() -> list[str]:
+            return [event.type async for event in store.iter_events(record.run_id, after=terminal_id)]
+
+        return await asyncio.wait_for(collect_events(), timeout=1)
+
+    assert asyncio.run(scenario()) == []
+    assert not any(command[0] == "xread" and command[3] is not None for command in redis.commands)
+
+
+def test_iter_events_drains_terminal_event_committed_during_status_check() -> None:
+    class FinalizingRedis(FakeRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.record_gets = 0
+            self.finalize: tuple[str, str, str] | None = None
+
+        async def get(self, key: str) -> object | None:
+            if key.endswith(":record"):
+                self.record_gets += 1
+                # Gets: subscribe check, replay check, then the status check
+                # after the empty replay. Finalize in that race window.
+                if self.record_gets == 3 and self.finalize is not None:
+                    events_key, payload, finalized_json = self.finalize
+                    self._append_stream_entry(events_key, {"payload": payload})
+                    self.values[key] = finalized_json
+            return await super().get(key)
+
+    redis = FinalizingRedis()
+    store = RedisRunStore(redis, prefix="test")  # pyright: ignore[reportArgumentType]
+
+    async def scenario() -> list[tuple[str, str | None]]:
+        record = await store.create_run()
+        events_key = f"test:runs:{record.run_id}:events"
+        started_id = redis._append_stream_entry(
+            events_key,
+            {"payload": RUN_EVENT_ADAPTER.dump_json(RunStartedEvent(run_id=record.run_id), exclude={"id"}).decode()},
+        )
+        terminal = _terminal_event("run_succeeded", record.run_id)
+        finalized = record.model_copy(update={"status": "succeeded"})
+        redis.finalize = (
+            events_key,
+            RUN_EVENT_ADAPTER.dump_json(terminal, exclude={"id"}).decode(),
+            finalized.model_dump_json(),
+        )
+        redis.commands.clear()
+
+        async def collect_events() -> list[tuple[str, str | None]]:
+            return [(event.type, event.id) async for event in store.iter_events(record.run_id, after=started_id)]
+
+        return await asyncio.wait_for(collect_events(), timeout=1)
+
+    events = asyncio.run(scenario())
+    assert [event_type for event_type, _event_id in events] == ["run_succeeded"]
+    assert not any(command[0] == "xread" and command[3] is not None for command in redis.commands)
+
+
+def test_iter_events_ends_when_run_expires_during_blocking_read() -> None:
+    class ExpiringRedis(FakeRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.blocking_reads = 0
+
+        async def xread(
+            self,
+            streams: Mapping[str, str],
+            *,
+            count: int | None = None,
+            block: int | None = None,
+        ) -> list[tuple[str, list[tuple[str, dict[str, object]]]]]:
+            if block is not None:
+                self.blocking_reads += 1
+                if self.blocking_reads > 3:
+                    raise RuntimeError("still blocking after the run expired")
+                self.commands.append(("xread", dict(streams), count, block))
+                self.values.clear()
+                self.streams.clear()
+                return []
+            return await super().xread(streams, count=count, block=block)
+
+    redis = ExpiringRedis()
+    store = RedisRunStore(redis, prefix="test")  # pyright: ignore[reportArgumentType]
+
+    async def scenario() -> list[str]:
+        record = await store.create_run()
+        _ = redis._append_stream_entry(
+            f"test:runs:{record.run_id}:events",
+            {"payload": RUN_EVENT_ADAPTER.dump_json(RunStartedEvent(run_id=record.run_id), exclude={"id"}).decode()},
+        )
+
+        async def collect_events() -> list[str]:
+            return [event.type async for event in store.iter_events(record.run_id)]
+
+        return await asyncio.wait_for(collect_events(), timeout=1)
+
+    assert asyncio.run(scenario()) == ["run_started"]
+    assert redis.blocking_reads == 1

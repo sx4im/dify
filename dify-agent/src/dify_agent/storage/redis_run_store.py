@@ -529,31 +529,66 @@ class RedisRunStore(RunEventSink):
         return RunEventsResponse(run_id=run_id, events=events, next_cursor=next_cursor)
 
     async def iter_events(self, run_id: str, *, after: str = "0-0") -> AsyncIterator[RunEvent]:
-        """Yield replayed and future events through the first terminal event."""
+        """Yield replayed and future events through the first terminal event.
+
+        A run already missing at subscribe time raises ``RunNotFoundError``.
+        Once streaming has started, the stream ends cleanly when the record
+        is terminal with nothing left after the cursor (for example a resume
+        cursor at the terminal event) or expires while waiting, instead of
+        blocking in ``XREAD`` forever.
+        """
         await self.get_run(run_id)
         cursor = after
-        while True:
-            page = await self.get_events(run_id, after=cursor, limit=100)
-            for event in page.events:
-                if event.id is not None:
-                    cursor = event.id
-                yield event
-                if event.type in _TERMINAL_RUN_EVENT_TYPES:
+        terminal_seen = False
+        run_gone = False
+
+        async def drain_replay() -> AsyncIterator[RunEvent]:
+            nonlocal cursor, terminal_seen, run_gone
+            while True:
+                try:
+                    page = await self.get_events(run_id, after=cursor, limit=100)
+                except RunNotFoundError:
+                    run_gone = True
                     return
-            if not page.events:
-                break
-        while True:
-            response = await self.redis.xread({run_events_key(self.prefix, run_id): cursor}, block=30_000, count=100)
-            if not response:
-                continue
-            for _stream_name, entries in response:
-                for raw_id, fields in entries:
-                    event = self._decode_event(run_id, raw_id, fields)
+                for event in page.events:
                     if event.id is not None:
                         cursor = event.id
                     yield event
                     if event.type in _TERMINAL_RUN_EVENT_TYPES:
+                        terminal_seen = True
                         return
+                if not page.events:
+                    return
+
+        while True:
+            async for event in drain_replay():
+                yield event
+            if terminal_seen or run_gone:
+                return
+            try:
+                record = await self.get_run(run_id)
+            except RunNotFoundError:
+                return
+            if record.status != "running":
+                # Finalization may have committed between the empty replay
+                # above and this status check; drain once more before ending.
+                async for event in drain_replay():
+                    yield event
+                return
+            while True:
+                response = await self.redis.xread(
+                    {run_events_key(self.prefix, run_id): cursor}, block=30_000, count=100
+                )
+                if not response:
+                    break
+                for _stream_name, entries in response:
+                    for raw_id, fields in entries:
+                        event = self._decode_event(run_id, raw_id, fields)
+                        if event.id is not None:
+                            cursor = event.id
+                        yield event
+                        if event.type in _TERMINAL_RUN_EVENT_TYPES:
+                            return
 
     @staticmethod
     def _decode_event(run_id: str, raw_id: object, fields: dict[object, object]) -> RunEvent:
