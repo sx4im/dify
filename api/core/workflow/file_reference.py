@@ -64,6 +64,10 @@ def parse_file_reference(reference: str | None) -> FileReference | None:
         return FileReference(record_id=reference)
 
     encoded_payload = reference.removeprefix(_FILE_REFERENCE_PREFIX)
+    # Base64url producers may omit trailing padding (RFC 4648), and the agent
+    # runtime output schema accepts unpadded references, so restore the
+    # padding instead of rejecting an otherwise canonical value.
+    encoded_payload += "=" * (-len(encoded_payload) % 4)
     try:
         decoded_payload = base64.b64decode(encoded_payload.encode(), altchars=b"-_", validate=True)
         payload = json.loads(decoded_payload)

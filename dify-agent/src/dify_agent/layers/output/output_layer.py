@@ -24,6 +24,7 @@ from pydantic_ai.output import OutputSpec, ToolOutput
 from pydantic_core import PydanticCustomError, core_schema
 from typing_extensions import assert_never
 
+from dify_agent.agent_stub.protocol import is_canonical_dify_file_reference
 from dify_agent.layers.output.configs import DifyOutputLayerConfig
 from dify_agent.runtime.context import Deps
 
@@ -135,6 +136,14 @@ def _build_validated_output_type(
                 "Output does not match JSON Schema: {message}",
                 {"message": message},
             )
+        invalid_reference_path = _find_invalid_tool_file_reference(value)
+        if invalid_reference_path is not None:
+            raise PydanticCustomError(
+                "invalid_file_reference",
+                "Output file reference at {path} is not a canonical Dify file reference; "
+                "copy the exact reference returned by the file upload command",
+                {"path": invalid_reference_path},
+            )
         return validated_output_type(value)
 
     @classmethod
@@ -169,6 +178,32 @@ def _build_validated_output_type(
     }
     validated_output_type = cast(type[dict[str, object]], type(_VALIDATED_OUTPUT_TYPE_NAME, (dict,), namespace))
     return validated_output_type
+
+
+def _find_invalid_tool_file_reference(value: object, path: str = "$") -> str | None:
+    """Return the path of the first invalid ``tool_file`` reference, if any.
+
+    The file mapping JSON Schema can only check the reference charset, so a
+    value that is not decodable canonical JSON passes schema validation and
+    then fails the API-side output type check after the run. Validating the
+    decoded payload here keeps the failure inside the run, where the model
+    can correct the reference on retry.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"transfer_method", "reference"} and value.get("transfer_method") == "tool_file":
+            reference = value.get("reference")
+            if isinstance(reference, str) and not is_canonical_dify_file_reference(reference):
+                return path
+        for key, item in value.items():
+            found = _find_invalid_tool_file_reference(item, f"{path}.{key}")
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found = _find_invalid_tool_file_reference(item, f"{path}[{index}]")
+            if found is not None:
+                return found
+    return None
 
 
 def _build_exposed_json_schema(

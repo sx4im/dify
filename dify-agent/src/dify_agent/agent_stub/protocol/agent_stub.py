@@ -126,8 +126,11 @@ def is_canonical_dify_file_reference(reference: str) -> bool:
     if not reference.startswith(prefix):
         return False
     encoded_payload = reference.removeprefix(prefix)
+    # Match the API-side parser: base64url padding may be omitted, but every
+    # character must belong to the base64url alphabet.
+    encoded_payload += "=" * (-len(encoded_payload) % 4)
     try:
-        payload = json.loads(base64.urlsafe_b64decode(encoded_payload.encode()))
+        payload = json.loads(base64.b64decode(encoded_payload.encode(), altchars=b"-_", validate=True))
     except (ValueError, json.JSONDecodeError):
         return False
     if not isinstance(payload, dict):

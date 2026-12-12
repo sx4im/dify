@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 
 import pytest
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -402,6 +404,58 @@ def test_output_layer_rejects_remote_ref_under_keyword_named_schema_map_entry(ma
     config = DifyOutputLayerConfig(json_schema=_keyword_named_schema_map_ref_schema(map_keyword, remote=True))
     with pytest.raises(ValueError, match="Remote \\$ref values are not supported"):
         _ = _output(config)
+
+
+def _file_output_schema() -> dict[str, JsonValue]:
+    return {
+        "type": "object",
+        "properties": {
+            "result_file": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["transfer_method", "reference"],
+                "properties": {
+                    "transfer_method": {"type": "string", "enum": ["tool_file"]},
+                    "reference": {
+                        "type": "string",
+                        "pattern": r"^dify-file-ref:eyJyZWNvcmRfaWQiOi[A-Za-z0-9_-]+={0,2}$",
+                    },
+                },
+            }
+        },
+        "required": ["result_file"],
+        "additionalProperties": False,
+    }
+
+
+def _file_reference(record_id: str) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"record_id": record_id}, separators=(",", ":")).encode()).decode()
+    return f"dify-file-ref:{payload}"
+
+
+def test_output_layer_accepts_unpadded_tool_file_reference() -> None:
+    output_contract = _output(DifyOutputLayerConfig(json_schema=_file_output_schema()))
+    output_adapter = TypeAdapter(_validated_output_type(output_contract.output_type))
+    unpadded = _file_reference("0b9e6c3a-5d2f-4c1e-9a7b-3f8e2d1c4b5a").rstrip("=")
+    valid_output = {"result_file": {"transfer_method": "tool_file", "reference": unpadded}}
+
+    assert output_adapter.validate_python(valid_output) == valid_output
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "dify-file-ref:eyJyZWNvcmRfaWQiOiAAAAAA==",
+        _file_reference(""),
+    ],
+)
+def test_output_layer_rejects_tool_file_reference_that_is_not_canonical_json(reference: str) -> None:
+    output_contract = _output(DifyOutputLayerConfig(json_schema=_file_output_schema()))
+    output_adapter = TypeAdapter(_validated_output_type(output_contract.output_type))
+    invalid_output = {"result_file": {"transfer_method": "tool_file", "reference": reference}}
+
+    with pytest.raises(ValidationError, match="not a canonical Dify file reference"):
+        _ = output_adapter.validate_python(invalid_output)
 
 
 def _output(config):

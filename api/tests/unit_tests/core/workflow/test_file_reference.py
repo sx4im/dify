@@ -61,3 +61,13 @@ def test_valid_canonical_reference_preserves_record_and_storage_key() -> None:
     assert parse_file_reference(reference) == FileReference(record_id="record-id", storage_key="files/key")
     assert resolve_file_record_id(reference) == "record-id"
     assert is_canonical_file_reference(reference) is True
+
+
+@pytest.mark.parametrize("record_id", ["0b9e6c3a-5d2f-4c1e-9a7b-3f8e2d1c4b5a", "ab", "record-id"])
+def test_unpadded_canonical_reference_resolves_like_padded(record_id: str) -> None:
+    padded = build_file_reference(record_id=record_id)
+    unpadded = padded.rstrip("=")
+
+    assert parse_file_reference(unpadded) == FileReference(record_id=record_id)
+    assert resolve_file_record_id(unpadded) == record_id
+    assert is_canonical_file_reference(unpadded) is True
