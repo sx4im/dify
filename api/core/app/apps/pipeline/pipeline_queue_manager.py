@@ -8,6 +8,7 @@ from core.app.entities.queue_entities import (
     AppQueueEvent,
     QueueErrorEvent,
     QueueMessageEndEvent,
+    QueuePingEvent,
     QueueStopEvent,
     QueueWorkflowFailedEvent,
     QueueWorkflowPartialSuccessEvent,
@@ -32,7 +33,7 @@ class PipelineQueueManager(AppQueueManager):
         """
         message = WorkflowQueueMessage(task_id=self._task_id, app_mode=self._app_mode, event=event)
 
-        self._q.put(message)
+        self._enqueue(message, block=not isinstance(event, QueuePingEvent))
 
         if isinstance(
             event,

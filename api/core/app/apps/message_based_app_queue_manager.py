@@ -10,6 +10,7 @@ from core.app.entities.queue_entities import (
     QueueAdvancedChatMessageEndEvent,
     QueueErrorEvent,
     QueueMessageEndEvent,
+    QueuePingEvent,
     QueueStopEvent,
     QueueWorkflowFailedEvent,
     QueueWorkflowPartialSuccessEvent,
@@ -45,7 +46,7 @@ class MessageBasedAppQueueManager(AppQueueManager):
             event=event,
         )
 
-        self._q.put(message)
+        self._enqueue(message, block=not isinstance(event, QueuePingEvent))
 
         if isinstance(event, QueueWorkflowPausedEvent):
             self.stop_listen(execution_state=AppExecutionState.PAUSED)

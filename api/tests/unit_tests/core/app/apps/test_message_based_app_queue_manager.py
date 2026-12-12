@@ -14,6 +14,8 @@ from core.app.entities.queue_entities import (
     QueueAdvancedChatMessageEndEvent,
     QueueErrorEvent,
     QueueMessageEndEvent,
+    QueuePingEvent,
+    QueueTextChunkEvent,
     QueueStopEvent,
     QueueWorkflowFailedEvent,
     QueueWorkflowPartialSuccessEvent,
@@ -201,3 +203,64 @@ class TestMessageBasedAppQueueManager:
             assert not watchdog.is_alive()
             execution_redis.setex.assert_not_called()
             send_abort_command.assert_not_called()
+
+    def test_detached_listener_drops_buffered_and_later_events(
+        self, chatflow_manager: MessageBasedAppQueueManager
+    ) -> None:
+        manager = chatflow_manager
+        manager.publish(QueueTextChunkEvent(text="first"), PublishFrom.APPLICATION_MANAGER)
+        manager.publish(QueueTextChunkEvent(text="buffered"), PublishFrom.APPLICATION_MANAGER)
+        listener = manager.listen()
+        assert isinstance(next(listener).event, QueueTextChunkEvent)
+
+        listener.close()
+
+        # Buffered events are released and later publishes are not retained
+        # while the detached background execution keeps running.
+        assert manager._q.qsize() == 0
+        for i in range(100):
+            manager.publish(QueueTextChunkEvent(text=f"chunk-{i}"), PublishFrom.APPLICATION_MANAGER)
+        manager.publish(QueueMessageEndEvent(), PublishFrom.APPLICATION_MANAGER)
+        assert manager._q.qsize() == 0
+        assert manager.execution_state is AppExecutionState.RUNNING
+
+    def test_slow_listener_applies_backpressure_instead_of_growing_queue(
+        self, chatflow_manager: MessageBasedAppQueueManager
+    ) -> None:
+        manager = chatflow_manager
+        assert manager._q.maxsize > 0
+        for i in range(manager._q.maxsize):
+            manager.publish(QueueTextChunkEvent(text=f"chunk-{i}"), PublishFrom.APPLICATION_MANAGER)
+        assert manager._q.full()
+
+        producer = threading.Thread(
+            target=manager.publish,
+            args=(QueueTextChunkEvent(text="overflow"), PublishFrom.APPLICATION_MANAGER),
+            daemon=True,
+        )
+        producer.start()
+        producer.join(timeout=0.3)
+        assert producer.is_alive()
+        assert manager._q.qsize() == manager._q.maxsize
+
+        listener = manager.listen()
+        assert isinstance(next(listener).event, QueueTextChunkEvent)
+        producer.join(timeout=5)
+        assert not producer.is_alive()
+        listener.close()
+        assert manager._q.qsize() == 0
+
+    def test_ping_event_is_dropped_when_queue_is_full(self, chatflow_manager: MessageBasedAppQueueManager) -> None:
+        manager = chatflow_manager
+        for i in range(manager._q.maxsize):
+            manager.publish(QueueTextChunkEvent(text=f"chunk-{i}"), PublishFrom.APPLICATION_MANAGER)
+
+        ping = threading.Thread(
+            target=manager.publish,
+            args=(QueuePingEvent(), PublishFrom.TASK_PIPELINE),
+            daemon=True,
+        )
+        ping.start()
+        ping.join(timeout=5)
+        assert not ping.is_alive()
+        assert manager._q.qsize() == manager._q.maxsize

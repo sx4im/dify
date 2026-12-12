@@ -31,6 +31,11 @@ from graphon.runtime import RuntimeState
 
 logger = logging.getLogger(__name__)
 
+# Bound the in-memory event queue so a slow or stalled SSE consumer cannot
+# grow per-request memory without limit. Producers block once the queue is
+# full (backpressure); ping events are dropped instead of blocking.
+_QUEUE_MAXSIZE = 1024
+
 
 def _is_broken_pipe_error(error: BaseException) -> bool:
     current_error: BaseException | None = error
@@ -62,13 +67,14 @@ class AppQueueManager(ABC):
         self._task_belong_cache_key = AppQueueManager._generate_task_belong_cache_key(self._task_id)
         redis_client.setex(self._task_belong_cache_key, 1800, f"{user_prefix}-{self._user_id}")
 
-        q: queue.Queue[WorkflowQueueMessage | MessageQueueMessage | None] = queue.Queue()
+        q: queue.Queue[WorkflowQueueMessage | MessageQueueMessage | None] = queue.Queue(maxsize=_QUEUE_MAXSIZE)
 
         self._q = q
         self._graph_runtime_state: RuntimeState | None = None
         self._stopped_cache: TTLCache[tuple, bool] = TTLCache(maxsize=1, ttl=1)
         self._cache_lock = threading.Lock()
         self._listener_segment_completed = threading.Event()
+        self._listener_detached = threading.Event()
         self._execution_coordinator = AppExecutionCoordinator(
             task_id=self._task_id,
             on_timeout=self._publish_timeout_stop,
@@ -79,6 +85,8 @@ class AppQueueManager(ABC):
         Listen to queue
         :return:
         """
+        if self._listener_detached.is_set():
+            return
         self._execution_coordinator.start_watchdog()
         start_time = time.monotonic()
         last_ping_time: int | float = 0
@@ -106,6 +114,11 @@ class AppQueueManager(ABC):
                         self.publish(QueuePingEvent(), PublishFrom.TASK_PIPELINE)
                         last_ping_time = elapsed_time // 10
         finally:
+            # The listener is gone for good: drop buffered events and make
+            # later publishes no-ops so a detached background execution
+            # cannot retain unread events in memory.
+            self._listener_detached.set()
+            self._drain_queue()
             self._execution_coordinator.listener_closed(segment_completed=self._listener_segment_completed.is_set())
             self._graph_runtime_state = None  # Release reference once consumers finish or close the generator.
 
@@ -120,7 +133,7 @@ class AppQueueManager(ABC):
 
         self._listener_segment_completed.set()
         self._clear_task_belong_cache()
-        self._q.put(None)
+        self._enqueue(None)
 
     @property
     def execution_state(self) -> AppExecutionState:
@@ -169,8 +182,45 @@ class AppQueueManager(ABC):
         :param pub_from:
         :return:
         """
+        if self._listener_detached.is_set():
+            return
         self._check_for_sqlalchemy_models(event.model_dump())
         self._publish(event, pub_from)
+
+    def _enqueue(self, message: WorkflowQueueMessage | MessageQueueMessage | None, *, block: bool = True) -> bool:
+        """Enqueue a message, applying backpressure when the queue is full.
+
+        Returns False when the message was dropped because the listener has
+        detached (or, with ``block=False``, because the queue is full).
+        """
+        if self._listener_detached.is_set():
+            return False
+        if not block:
+            try:
+                self._q.put_nowait(message)
+            except queue.Full:
+                return False
+        else:
+            while True:
+                try:
+                    self._q.put(message, timeout=0.5)
+                    break
+                except queue.Full:
+                    if self._listener_detached.is_set():
+                        return False
+        if self._listener_detached.is_set():
+            # The listener detached while this message was being enqueued;
+            # release anything still buffered.
+            self._drain_queue()
+            return False
+        return True
+
+    def _drain_queue(self) -> None:
+        while True:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                return
 
     def is_stopped(self) -> bool:
         """Return whether the current task has been manually stopped."""
