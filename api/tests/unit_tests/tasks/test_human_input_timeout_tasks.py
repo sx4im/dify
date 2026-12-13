@@ -486,3 +486,39 @@ def test_check_and_handle_human_input_timeouts_omits_global_filter_when_disabled
     global_timeout_handler.assert_not_called()
     sqlite_session.refresh(old_unexpired_form)
     assert old_unexpired_form.status == HumanInputFormStatus.WAITING
+
+
+def test_terminal_pause_joins_cast_form_id_for_postgresql(
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_task_database: None,
+    sqlite_engine: Engine,
+    sqlite_session: Session,
+) -> None:
+    # WorkflowPauseReason.form_id is String(36) while HumanInputForm.id is a
+    # PostgreSQL uuid; an uncast join raises "character varying = uuid" there.
+    now = datetime(2025, 1, 1, 12, 0, 0)
+    sqlite_session.add_all(
+        _build_paused_run_with_terminal_form(suffix="cast", now=now, status=HumanInputFormStatus.EXPIRED)
+    )
+    sqlite_session.commit()
+    monkeypatch.setattr(task_module.storage, "delete", lambda _key: None)
+    apply_config_overrides(monkeypatch, HUMAN_INPUT_GLOBAL_TIMEOUT_SECONDS=0)
+
+    statements: list[str] = []
+
+    def capture_statement(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+        statements.append(statement)
+
+    event.listen(sqlite_engine, "before_cursor_execute", capture_statement)
+    try:
+        task_module.check_and_handle_human_input_timeouts(limit=1)
+    finally:
+        event.remove(sqlite_engine, "before_cursor_execute", capture_statement)
+
+    join_statements = [
+        statement
+        for statement in statements
+        if "workflow_pause_reasons" in statement and "human_input_forms" in statement
+    ]
+    assert len(join_statements) >= 2
+    assert all("CAST(human_input_forms.id AS VARCHAR)" in statement for statement in join_statements)
