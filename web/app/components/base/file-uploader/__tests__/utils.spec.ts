@@ -9,6 +9,7 @@ import {
   fileUpload,
   getFileAppearanceType,
   getFileExtension,
+  getFilePreviewKind,
   getFilesInLogs,
   getProcessedFiles,
   getProcessedFilesFromResponse,
@@ -462,6 +463,23 @@ describe('file-uploader utils', () => {
     expect(getFilesInLogs(null)).toEqual([])
     expect(getFilesInLogs(undefined)).toEqual([])
   })
+
+  it.each([
+    [{ name: 'clip.mp4', type: 'video/mp4', url: 'https://example.com/clip.mp4' }, 'video'],
+    [{ name: 'song.mp3', type: 'audio/mpeg', url: 'https://example.com/song.mp3' }, 'audio'],
+    [{ name: 'report.pdf', type: 'application/pdf', url: 'https://example.com/report.pdf' }, 'pdf'],
+    // Logged files may carry no MIME type; the filename still resolves a preview.
+    [{ name: 'clip.mp4', type: '', url: 'https://example.com/clip.mp4' }, 'video'],
+    [{ name: 'song.mp3', type: '', url: 'https://example.com/song.mp3' }, 'audio'],
+    [{ name: 'report.pdf', type: '', url: 'https://example.com/report.pdf' }, 'pdf'],
+    [{ name: 'photo.png', type: 'image/png', url: 'https://example.com/photo.png' }, undefined],
+    [{ name: 'clip.mp4', type: 'video/mp4' }, undefined],
+  ] satisfies [Partial<FileEntity>, string | undefined][])(
+    'resolves the preview kind for %j',
+    (overrides, kind) => {
+      expect(getFilePreviewKind(entity(overrides))).toBe(kind)
+    },
+  )
 
   it.each([
     [{ uploadedId: 'upload-1' }, true],

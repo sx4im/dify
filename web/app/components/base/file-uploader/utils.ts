@@ -235,7 +235,14 @@ export const fileIsUploaded = (file: FileEntity) => {
 
 export const getFilePreviewKind = (file: FileEntity): FilePreviewKind | undefined => {
   if (!(file.url || file.base64Url || file.originalFile)) return undefined
-  const [category, subtype] = file.type?.split('/') ?? []
+  // Logged files can arrive without a MIME type; fall back to the filename
+  // (and the local File) so media and PDF previews still resolve.
+  const mimeType =
+    (file.type?.includes('/') ? file.type : '') ||
+    file.originalFile?.type ||
+    mime.getType(file.name) ||
+    ''
+  const [category, subtype] = mimeType.split('/')
   if (category === 'audio' || category === 'video') return category
   return subtype === 'pdf' ? 'pdf' : undefined
 }

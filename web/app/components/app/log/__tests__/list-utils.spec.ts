@@ -289,6 +289,48 @@ describe('log list utils', () => {
     ).toEqual(['https://example.com/file-1'])
   })
 
+  it('keeps logged file name, MIME type and size so media can preview', () => {
+    const [question, answer] = getFormattedChatList(
+      [
+        createMessage({
+          id: 'message-1',
+          message_files: [
+            {
+              belongs_to: 'user',
+              id: 'file-1',
+              filename: 'clip.mp4',
+              mime_type: 'video/mp4',
+              size: 4096,
+              transfer_method: 'local_file',
+              type: 'video',
+              url: 'https://example.com/clip.mp4',
+            },
+            {
+              belongs_to: 'assistant',
+              id: 'file-2',
+              filename: 'report.pdf',
+              mime_type: 'application/pdf',
+              size: 2048,
+              transfer_method: 'local_file',
+              type: 'document',
+              url: 'https://example.com/report.pdf',
+            },
+          ],
+        }),
+      ],
+      'conversation-1',
+      'UTC',
+      'YYYY-MM-DD',
+    )
+
+    expect(question!.message_files).toEqual([
+      expect.objectContaining({ name: 'clip.mp4', type: 'video/mp4', size: 4096 }),
+    ])
+    expect(answer!.message_files).toEqual([
+      expect.objectContaining({ name: 'report.pdf', type: 'application/pdf', size: 2048 }),
+    ])
+  })
+
   it('keeps agent thought files raw so the agent renderer converts them once', () => {
     const [, answer] = getFormattedChatList(
       [
