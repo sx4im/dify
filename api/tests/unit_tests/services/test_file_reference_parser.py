@@ -175,3 +175,21 @@ def test_added_trusted_upload_file_ids_ignores_unchanged_historical_references()
     }
 
     assert added_trusted_upload_file_ids(previous=previous, current=current) == {"new-file"}
+
+
+def test_trusted_upload_file_ids_ignores_schema_shaped_transfer_method() -> None:
+    payload = {
+        "tools": [
+            {
+                "parameters_json_schema": {
+                    "properties": {
+                        "transfer_method": {"enum": ["remote_url"], "type": "string"},
+                        "url": {"type": "string"},
+                    }
+                }
+            }
+        ],
+        "input": {"transfer_method": "local_file", "upload_file_id": _ID_1},
+    }
+
+    assert trusted_upload_file_ids(payload) == {_ID_1}
