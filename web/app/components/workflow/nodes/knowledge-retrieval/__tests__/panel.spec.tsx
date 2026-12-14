@@ -260,6 +260,72 @@ it('offers only shared metadata and writes the chosen condition into the node', 
   ])
 })
 
+it.each([
+  { removed: 'First knowledge', remainingId: 'shared-2' },
+  { removed: 'Second knowledge', remainingId: 'shared-1' },
+])(
+  'keeps a shared metadata condition when $removed is removed',
+  async ({ removed, remainingId }) => {
+    const { user } = setup({
+      data: createData({
+        metadata_filtering_conditions: {
+          logical_operator: LogicalOperator.and,
+          conditions: [
+            {
+              id: 'condition-1',
+              name: 'shared',
+              metadata_id: 'shared-1',
+              comparison_operator: ComparisonOperator.is,
+              value: 'energy',
+            },
+          ],
+        },
+      }),
+    })
+    await screen.findByText('Second knowledge')
+    const removeButtons = screen.getAllByRole('button', { name: 'common.operation.remove' })
+    await user.click(removeButtons[removed === 'First knowledge' ? 0 : 1]!)
+    await waitFor(() => expect(screen.queryByText(removed)).not.toBeInTheDocument())
+    await waitFor(() =>
+      expect(getData().metadata_filtering_conditions?.conditions).toEqual([
+        expect.objectContaining({
+          name: 'shared',
+          metadata_id: remainingId,
+          comparison_operator: ComparisonOperator.is,
+          value: 'energy',
+        }),
+      ]),
+    )
+  },
+)
+
+it('clears a shared metadata condition when the remaining field rejects its operator', async () => {
+  const datasets = createDatasets()
+  datasets[1]!.doc_metadata = [
+    { id: 'shared-2', name: 'shared', type: MetadataFilteringVariableType.number },
+  ]
+  const { user } = setup({
+    datasets,
+    data: createData({
+      metadata_filtering_conditions: {
+        logical_operator: LogicalOperator.and,
+        conditions: [
+          {
+            id: 'condition-1',
+            name: 'shared',
+            metadata_id: 'shared-1',
+            comparison_operator: ComparisonOperator.contains,
+            value: 'energy',
+          },
+        ],
+      },
+    }),
+  })
+  await screen.findByText('Second knowledge')
+  await user.click(screen.getAllByRole('button', { name: 'common.operation.remove' })[0]!)
+  await waitFor(() => expect(getData().metadata_filtering_conditions?.conditions).toEqual([]))
+})
+
 it('offers no condition when selected datasets have disjoint metadata', async () => {
   const datasets = createDatasets()
   datasets[1]!.doc_metadata = []

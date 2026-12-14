@@ -1,15 +1,20 @@
-import type { MetadataShape } from '@/app/components/workflow/nodes/knowledge-retrieval/types'
+import type {
+  MetadataFilteringVariableType,
+  MetadataShape,
+} from '@/app/components/workflow/nodes/knowledge-retrieval/types'
 import { Badge } from '@langgenius/dify-ui/badge'
 import { Button } from '@langgenius/dify-ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@langgenius/dify-ui/popover'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getOperators } from './condition-list/utils'
 import MetadataPanel from './metadata-panel'
 
 const MetadataTrigger = ({
   metadataFilteringConditions,
   metadataList = [],
   handleRemoveCondition,
+  handleUpdateCondition,
   selectedDatasetsLoaded,
   ...restProps
 }: MetadataShape) => {
@@ -23,16 +28,32 @@ const MetadataTrigger = ({
         const foundById =
           condition.metadata_id &&
           metadataList.find((metadata) => metadata.id === condition.metadata_id)
-        // Fallback to name matching only for backward compatibility with old conditions
-        const foundByName =
-          !condition.metadata_id &&
-          metadataList.find((metadata) => metadata.name === condition.name)
+        if (foundById) return
 
-        // Only remove condition if both metadata_id and name matching fail
-        if (!foundById && !foundByName) handleRemoveCondition(condition.id)
+        // The shared field list is intersected by name, but the saved
+        // metadata_id belongs to whichever dataset came first. When that
+        // dataset is removed or the selection is reordered, the same field
+        // is still available under another dataset's ID, so rebind to it
+        // instead of dropping the condition. Only keep it when the field
+        // in the current selection still supports the saved operator.
+        const foundByName = metadataList.find((metadata) => metadata.name === condition.name)
+        const operators = getOperators(foundByName?.type as MetadataFilteringVariableType)
+        if (foundByName && operators.includes(condition.comparison_operator)) {
+          if (condition.metadata_id !== foundByName.id)
+            handleUpdateCondition(condition.id, { ...condition, metadata_id: foundByName.id })
+          return
+        }
+
+        handleRemoveCondition(condition.id)
       })
     }
-  }, [metadataFilteringConditions, metadataList, handleRemoveCondition, selectedDatasetsLoaded])
+  }, [
+    metadataFilteringConditions,
+    metadataList,
+    handleRemoveCondition,
+    handleUpdateCondition,
+    selectedDatasetsLoaded,
+  ])
 
   return (
     <Popover>
@@ -52,6 +73,7 @@ const MetadataTrigger = ({
           metadataFilteringConditions={metadataFilteringConditions}
           metadataList={metadataList}
           handleRemoveCondition={handleRemoveCondition}
+          handleUpdateCondition={handleUpdateCondition}
           {...restProps}
         />
       </PopoverContent>
