@@ -162,16 +162,20 @@ def referenced_candidate_ids(
     return referenced
 
 
-def trusted_upload_file_ids(payload: object, *, execution_results: object = ()) -> set[str]:
+def trusted_upload_file_ids(
+    payload: object, *, execution_results: object = (), resolve_text_file_references: bool = False
+) -> set[str]:
     """Extract file IDs and their validation requirements from persisted payloads.
 
     Arbitrary payload strings and UUID-looking values are intentionally ignored:
     configuration JSON contains many unrelated business identifiers. Writers use
     this helper to fence newly introduced UploadFile references.
 
-    Typed upload mappings, image icons, and canonical references in ``payload``
-    require an UploadFile. Callers may pass workflow result data separately as
-    ``execution_results``. Canonical references found only in its free text are
+    Typed upload mappings and image icons require an UploadFile. Canonical
+    references in ``payload`` also require one unless
+    ``resolve_text_file_references`` is set for persisted free text such as a
+    session snapshot. Callers may pass workflow result data separately as
+    ``execution_results``. Canonical references found only in free text are
     marked as ``TextFileReferenceId`` so the writer can resolve their file kind.
     IDs found only in Markdown image links are optional ``TextLinkedUploadFileId``
     values. A stronger reference to the same ID takes precedence.
@@ -227,7 +231,7 @@ def trusted_upload_file_ids(payload: object, *, execution_results: object = ()) 
                 visit(nested, in_execution_results=in_execution_results)
             return
         if isinstance(value, str):
-            canonical_ids = text_reference_ids if in_execution_results else file_ids
+            canonical_ids = text_reference_ids if in_execution_results or resolve_text_file_references else file_ids
             for reference in _CANONICAL_FILE_REFERENCE_PATTERN.findall(value):
                 if not is_canonical_file_reference(reference):
                     continue
@@ -243,7 +247,11 @@ def trusted_upload_file_ids(payload: object, *, execution_results: object = ()) 
     return file_ids
 
 
-def added_trusted_upload_file_ids(*, previous: object, current: object) -> set[str]:
+def added_trusted_upload_file_ids(
+    *, previous: object, current: object, resolve_text_file_references: bool = False
+) -> set[str]:
     """Return explicit UploadFile references introduced by one payload update."""
 
-    return trusted_upload_file_ids(current) - trusted_upload_file_ids(previous)
+    return trusted_upload_file_ids(
+        current, resolve_text_file_references=resolve_text_file_references
+    ) - trusted_upload_file_ids(previous, resolve_text_file_references=resolve_text_file_references)

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.sql.dml import Delete
 
 from core.agent.workspace import WorkspaceOwnerScope
+from core.workflow.file_reference import build_file_reference
 from models.agent import (
     Agent,
     AgentConfigDraft,
@@ -35,8 +36,10 @@ from models.agent import (
 from models.agent_config_entities import AgentSoulConfig
 from models.enums import AppStatus, ConversationFromSource, ConversationStatus
 from models.model import App, AppMode, Conversation, Message
+from models.tools import ToolFile
 from repositories.agent.agent_workspace_repository import AgentResourceCollectionRepository, AgentWorkspaceRepository
 from services.agent.resource_collection_store import AgentDeletionInvariantError
+from services.errors.file import UploadFileReferenceNotFoundError
 
 _SCOPE = WorkspaceOwnerScope(
     tenant_id="tenant-1",
@@ -109,6 +112,50 @@ def test_get_active_binding_requires_complete_owner_scope(
     )
 
     assert resolved is (binding if scope == _SCOPE else None)
+
+
+def test_save_binding_session_snapshot_accepts_tool_file_reference(
+    sqlite_session: Session,
+    workspace_binding: tuple[AgentWorkspace, AgentWorkspaceBinding],
+) -> None:
+    _workspace_row, binding = workspace_binding
+    tool_file = ToolFile(
+        tenant_id=_SCOPE.tenant_id,
+        user_id="user-1",
+        conversation_id=None,
+        file_key="tools/report.docx",
+        mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        name="report.docx",
+        size=100,
+    )
+    sqlite_session.add(tool_file)
+    sqlite_session.flush()
+    snapshot = f"Report {build_file_reference(record_id=tool_file.id)}"
+
+    AgentWorkspaceRepository(session=sqlite_session).save_binding_session_snapshot(
+        tenant_id=_SCOPE.tenant_id,
+        binding_id=binding.id,
+        session_snapshot=snapshot,
+    )
+
+    assert binding.session_snapshot == snapshot
+
+
+def test_save_binding_session_snapshot_rejects_unresolved_file_reference(
+    sqlite_session: Session,
+    workspace_binding: tuple[AgentWorkspace, AgentWorkspaceBinding],
+) -> None:
+    _workspace_row, binding = workspace_binding
+    snapshot = f"Report {build_file_reference(record_id='missing-file')}"
+
+    with pytest.raises(UploadFileReferenceNotFoundError):
+        AgentWorkspaceRepository(session=sqlite_session).save_binding_session_snapshot(
+            tenant_id=_SCOPE.tenant_id,
+            binding_id=binding.id,
+            session_snapshot=snapshot,
+        )
+
+    assert binding.session_snapshot is None
 
 
 @pytest.mark.parametrize(

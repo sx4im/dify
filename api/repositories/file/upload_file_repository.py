@@ -43,9 +43,12 @@ def lock_added_upload_file_references(
     previous: object = None,
     current: object = None,
     image_icon_id: str | None = None,
+    resolve_text_file_references: bool = False,
 ) -> None:
     """Lock new structured or textual file references in the owner transaction."""
-    file_ids = added_trusted_upload_file_ids(previous=previous, current=current)
+    file_ids = added_trusted_upload_file_ids(
+        previous=previous, current=current, resolve_text_file_references=resolve_text_file_references
+    )
     if image_icon_id:
         file_ids.add(image_icon_id)
     if file_ids:
@@ -67,7 +70,7 @@ def lock_and_validate_owned_upload_files_in_session(
 
     Optional ids lock portable assets only when present in the workspace.
     Plain IDs require a tenant UploadFile. ``TextFileReferenceId`` values from
-    execution results can also resolve to a tenant ToolFile. That lookup only
+    execution results or session snapshots can also resolve to a tenant ToolFile. That lookup only
     classifies the reference; it does not attach the tool file or authorize reads.
     ``TextLinkedUploadFileId`` values from preview links are optional.
     Plain IDs take precedence when an ID is supplied more than one way.

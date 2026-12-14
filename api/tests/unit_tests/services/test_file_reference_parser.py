@@ -4,6 +4,7 @@ import pytest
 
 from core.workflow.file_reference import build_file_reference
 from services.file_reference_parser import (
+    TextFileReferenceId,
     TextLinkedUploadFileId,
     added_trusted_upload_file_ids,
     extract_upload_file_ids_from_markdown,
@@ -175,3 +176,15 @@ def test_added_trusted_upload_file_ids_ignores_unchanged_historical_references()
     }
 
     assert added_trusted_upload_file_ids(previous=previous, current=current) == {"new-file"}
+
+
+def test_added_trusted_upload_file_ids_can_resolve_snapshot_text_references() -> None:
+    payload = {
+        "answer": f"Report {build_file_reference(record_id=_ID_1)}",
+        "input": {"transfer_method": "local_file", "upload_file_id": _ID_3},
+    }
+
+    introduced = added_trusted_upload_file_ids(previous={}, current=payload, resolve_text_file_references=True)
+
+    assert introduced == {_ID_1, _ID_3}
+    assert {file_id for file_id in introduced if isinstance(file_id, TextFileReferenceId)} == {_ID_1}

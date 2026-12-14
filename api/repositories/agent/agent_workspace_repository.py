@@ -282,6 +282,7 @@ class AgentWorkspaceRepository:
             tenant_id=tenant_id,
             previous=binding.session_snapshot,
             current=session_snapshot,
+            resolve_text_file_references=True,
         )
         binding.session_snapshot = session_snapshot
 
