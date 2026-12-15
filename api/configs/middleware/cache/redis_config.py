@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, field_validator
 from pydantic_settings import BaseSettings
 
@@ -42,7 +44,7 @@ class RedisConfig(BaseSettings):
         default=False,
     )
 
-    REDIS_SSL_CERT_REQS: str = Field(
+    REDIS_SSL_CERT_REQS: Literal["CERT_NONE", "CERT_OPTIONAL", "CERT_REQUIRED"] = Field(
         description="SSL certificate requirements (CERT_NONE, CERT_OPTIONAL, CERT_REQUIRED)",
         default="CERT_NONE",
     )
