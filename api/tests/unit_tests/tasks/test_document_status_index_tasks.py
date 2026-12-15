@@ -3,7 +3,8 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from types import ModuleType
+from datetime import datetime, timedelta
+from types import ModuleType, SimpleNamespace
 from typing import Protocol
 from unittest.mock import patch
 from uuid import uuid4
@@ -390,3 +391,69 @@ def test_remove_task_restores_disabled_document_only_when_lock_busy_retries_are_
     assert persisted.enabled is expected_enabled
     assert persisted.archived is archived
     assert persisted.indexing_status == IndexingStatus.COMPLETED
+
+
+def test_document_disable_and_enable_preserve_segment_edit_timestamps(
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_session: Session,
+) -> None:
+    """Toggling a document must not mark untouched chunks as edited.
+
+    The segment card shows its EDITED badge when ``updated_at > created_at``,
+    so the document-level remove/add tasks must leave both timestamps alone:
+    an untouched chunk stays unmarked and a hand-edited chunk keeps its mark.
+    """
+    document, untouched = _persist_document(sqlite_session, enabled=False, archived=False, segment_enabled=True)
+    edited = DocumentSegment(
+        tenant_id=untouched.tenant_id,
+        dataset_id=untouched.dataset_id,
+        document_id=document.id,
+        position=2,
+        content="edited content",
+        answer=None,
+        word_count=2,
+        tokens=2,
+        keywords=None,
+        index_node_id="node-2",
+        index_node_hash="hash-2",
+        hit_count=0,
+        enabled=True,
+        status=SegmentStatus.COMPLETED,
+        created_by=document.created_by,
+    )
+    sqlite_session.add(edited)
+    sqlite_session.commit()
+
+    created_at = datetime(2026, 1, 1, 12, 0, 0)
+    edited_at = created_at + timedelta(hours=1)
+    for segment, updated_at in ((untouched, created_at), (edited, edited_at)):
+        segment.created_at = created_at
+        segment.updated_at = updated_at
+    sqlite_session.commit()
+    untouched_id, edited_id = untouched.id, edited.id
+
+    processor = SimpleNamespace(load=lambda *_args, **_kwargs: None, clean=lambda *_args, **_kwargs: None)
+    factory = SimpleNamespace(init_index_processor=lambda: processor)
+    for module in (add_task_module, remove_task_module):
+        monkeypatch.setattr(module, "RedisKnowledgeIndexingLock", lambda **_kwargs: RecordingLocks())
+        monkeypatch.setattr(module, "redis_client", RecordingRedis())
+        monkeypatch.setattr(module, "IndexProcessorFactory", lambda *_args, **_kwargs: factory)
+    monkeypatch.setattr(SummaryIndexAdapter, "enable_summaries_for_segments", lambda **_kwargs: None)
+    monkeypatch.setattr(SummaryIndexAdapter, "disable_summaries_for_segments", lambda **_kwargs: None)
+
+    # Disable the document, then re-enable it (archive/unarchive uses the same tasks).
+    remove_task_module.remove_document_from_index_task(document.id)
+    sqlite_session.expire_all()
+    assert sqlite_session.get_one(DocumentSegment, untouched_id).enabled is False
+    assert sqlite_session.get_one(DocumentSegment, untouched_id).updated_at == created_at
+    assert sqlite_session.get_one(DocumentSegment, edited_id).updated_at == edited_at
+
+    persisted_document = sqlite_session.get_one(Document, document.id)
+    persisted_document.enabled = True
+    sqlite_session.commit()
+
+    add_task_module.add_document_to_index_task(document.id)
+    sqlite_session.expire_all()
+    assert sqlite_session.get_one(DocumentSegment, untouched_id).enabled is True
+    assert sqlite_session.get_one(DocumentSegment, untouched_id).updated_at == created_at
+    assert sqlite_session.get_one(DocumentSegment, edited_id).updated_at == edited_at
