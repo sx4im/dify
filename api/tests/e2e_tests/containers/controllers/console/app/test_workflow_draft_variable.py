@@ -1,5 +1,6 @@
 """Authenticated controller integration tests for workflow draft variable APIs."""
 
+import json
 import uuid
 
 from flask.testing import FlaskClient
@@ -429,3 +430,65 @@ def test_environment_variable_collection_get(
         ("region", "string", "eu"),
         ("api_key", "secret", encrypter.full_mask_token()),
     ]
+
+
+def _masked_secret_round_trip(
+    db_session: Session,
+    client: FlaskClient,
+    *,
+    patch: bool,
+) -> None:
+    account, tenant = create_console_account_and_tenant(db_session)
+    tenant.encrypt_public_key = generate_key_pair(tenant.id)
+    db_session.commit()
+    app = create_console_app(db_session, tenant.id, account.id, AppMode.WORKFLOW)
+    workflow = _create_draft_workflow(
+        db_session,
+        app.id,
+        tenant.id,
+        account.id,
+        environment_variables=[
+            _build_environment_variable("region", "eu"),
+            _build_environment_variable("api_key", "secret-value", secret=True),
+        ],
+    )
+    headers = authenticate_console_client(client, account)
+    url = f"/console/api/apps/{app.id}/workflows/draft/environment-variables"
+
+    get_response = client.get(url, headers=headers)
+    assert get_response.status_code == 200
+    items = get_response.get_json()["items"]
+    secret_item = next(item for item in items if item["name"] == "api_key")
+    assert secret_item["value"] == encrypter.full_mask_token()
+    original_ciphertext = json.loads(workflow._environment_variables)["api_key"]["value"]
+
+    secret_item["description"] = "Updated description"
+    if patch:
+        payload = {"environment_variables": [secret_item], "patch": True}
+    else:
+        region_item = next(item for item in items if item["name"] == "region")
+        region_item["value"] = "us"
+        payload = {"environment_variables": items, "patch": False}
+
+    post_response = client.post(url, headers=headers, json=payload)
+    assert post_response.status_code == 200
+
+    db_session.expire_all()
+    stored = {variable.name: variable for variable in workflow.environment_variables}
+    assert json.loads(workflow._environment_variables)["api_key"]["value"] == original_ciphertext
+    assert stored["api_key"].description == "Updated description"
+    assert stored["region"].value == ("eu" if patch else "us")
+
+
+def test_environment_variable_masked_secret_replace_round_trip(
+    db_session_with_containers: Session,
+    test_client_with_containers: FlaskClient,
+) -> None:
+    _masked_secret_round_trip(db_session_with_containers, test_client_with_containers, patch=False)
+
+
+def test_environment_variable_masked_secret_patch_round_trip(
+    db_session_with_containers: Session,
+    test_client_with_containers: FlaskClient,
+) -> None:
+    _masked_secret_round_trip(db_session_with_containers, test_client_with_containers, patch=True)

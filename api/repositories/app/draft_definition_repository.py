@@ -53,7 +53,10 @@ class SQLAlchemyAppDraftDefinitionRepository(AppDraftDefinitionStore):
     def replace_environment_variables(
         self, target: DraftDefinitionTarget, definitions: Sequence[VariableDefinition]
     ) -> None:
-        variables = _build(definitions, variable_factory.build_environment_variable_from_mapping)
+        variables = _build(
+            Workflow.normalize_environment_variable_mappings(definitions),
+            variable_factory.build_environment_variable_from_mapping,
+        )
         if any(not variable.id for variable in variables):
             raise InvalidVariableDefinitionError("environment variable require a unique id")
         # Only secrets are encrypted, and a replacement stores exactly the submitted variables.
@@ -71,7 +74,10 @@ class SQLAlchemyAppDraftDefinitionRepository(AppDraftDefinitionStore):
     def patch_environment_variables(
         self, target: DraftDefinitionTarget, upserts: Sequence[VariableDefinition], deleted_ids: Sequence[str]
     ) -> None:
-        variables = _build(upserts, variable_factory.build_environment_variable_from_mapping)
+        variables = _build(
+            Workflow.normalize_environment_variable_mappings(upserts),
+            variable_factory.build_environment_variable_from_mapping,
+        )
         # The merged result may keep stored secrets, which are encrypted again with the rest.
         encrypt_secret = prepare_token_encryption(target.workspace_id)
         with self._session_factory.begin() as session:
