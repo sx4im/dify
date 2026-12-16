@@ -448,6 +448,37 @@ it('preserves input defaults when adapting app parameters to UI config', () => {
   ).toEqual([fileDefault, fileListDefault])
 })
 
+it.each([
+  { showThoughts: { enabled: true }, expected: { enabled: true } },
+  { showThoughts: { enabled: false }, expected: { enabled: false } },
+  { showThoughts: null, expected: undefined },
+  { showThoughts: undefined, expected: undefined },
+])('preserves show_thoughts $showThoughts in app parameters', ({ showThoughts, expected }) => {
+  const parameters: AppParameters = {
+    opening_statement: null,
+    suggested_questions: [],
+    suggested_questions_after_answer: { enabled: false },
+    annotation_reply: {},
+    file_upload: { enabled: false },
+    more_like_this: {},
+    retriever_resource: {},
+    sensitive_word_avoidance: {},
+    speech_to_text: { enabled: false },
+    text_to_speech: {},
+    show_thoughts: showThoughts,
+    system_parameters: {
+      audio_file_size_limit: 1,
+      file_size_limit: 2,
+      image_file_size_limit: 3,
+      video_file_size_limit: 4,
+      workflow_file_upload_limit: 5,
+    },
+    user_input_form: [],
+  }
+
+  expect(selectAppParameters(parameters).show_thoughts).toEqual(expected)
+})
+
 describe('public app requests through the generated WebApp client', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/chat/shared-app')

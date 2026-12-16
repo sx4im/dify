@@ -283,6 +283,9 @@ export const selectAppParameters = (params: AppParameters): ChatConfig => {
     annotation_reply: normalizeAnnotationReplyConfig(params.annotation_reply),
     more_like_this: normalizeEnabledConfig(params.more_like_this),
     sensitive_word_avoidance: normalizeEnabledConfig(params.sensitive_word_avoidance),
+    show_thoughts: params.show_thoughts
+      ? normalizeEnabledConfig(params.show_thoughts)
+      : undefined,
     file_upload: normalizeFileUploadConfig(params.file_upload),
     user_input_form: normalizeUserInputForm(params.user_input_form),
     system_parameters: params.system_parameters,
