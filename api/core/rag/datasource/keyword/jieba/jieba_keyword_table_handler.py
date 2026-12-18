@@ -1,4 +1,6 @@
 import re
+import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from operator import itemgetter
 from typing import cast
@@ -107,14 +109,72 @@ class JiebaKeywordTableHandler:
 
     def extract_keywords(self, text: str, max_keywords_per_chunk: int | None = 10) -> set[str]:
         """Extract keywords with JIEBA tfidf."""
+        limit = max_keywords_per_chunk or 10
         keywords = self._tfidf.extract_tags(
             sentence=text,
-            topK=max_keywords_per_chunk or 10,
+            topK=limit,
         )
         # jieba.analyse.extract_tags returns an untyped list when withFlag is False by default.
         keywords = cast(list[str], keywords)
 
+        # Jieba only groups Han characters and ASCII letters/digits. Words in
+        # other scripts come back as one-character tokens (which TF-IDF then
+        # drops) and accented Latin words are cut at the accent, so restore
+        # those whole words from the text itself. Fragments of a restored
+        # word are dropped so they do not crowd it out of the keyword budget.
+        unicode_words = self._unicode_words(text)
+        if unicode_words:
+            restored = unicode_words[:limit]
+            fragments = {word for word in keywords if any(word != whole and word in whole for whole in restored)}
+            keywords = restored + [word for word in keywords if word not in fragments and word not in restored]
+            keywords = keywords[:limit]
+
         return set(self._expand_tokens_with_subtokens(set(keywords)))
+
+    @staticmethod
+    def _unicode_words(text: str) -> list[str]:
+        """Whole words Jieba cannot group, most frequent first.
+
+        Covers scripts written with spaces between words (Arabic, Cyrillic,
+        Greek, Hebrew, Hangul, Indic, accented Latin, ...). Han, kana and
+        Thai are left to Jieba/other segmenters: they are written without
+        spaces, so a letter run there is a phrase, not a word.
+        """
+        from core.rag.datasource.keyword.jieba.stopwords import STOPWORDS
+
+        def unsegmented(char: str) -> bool:
+            code = ord(char)
+            return (
+                0x0E00 <= code <= 0x0E7F  # Thai
+                or 0x3040 <= code <= 0x30FF  # Hiragana / Katakana
+                or 0x3400 <= code <= 0x4DBF  # Han extension A
+                or 0x4E00 <= code <= 0x9FFF  # Han
+                or 0xF900 <= code <= 0xFAFF  # Han compatibility
+            )
+
+        words: list[str] = []
+        current: list[str] = []
+        for char in unicodedata.normalize("NFC", text):
+            category = unicodedata.category(char)
+            if category.startswith("L") or (current and (category.startswith("M") or char in "\u200c\u200d")):
+                current.append(char)
+            elif current:
+                words.append("".join(current))
+                current = []
+        if current:
+            words.append("".join(current))
+
+        candidates = [
+            word
+            for word in words
+            if 2 <= len(word) <= 32
+            and word.lower() not in STOPWORDS
+            and any(ord(char) > 127 and not unsegmented(char) for char in word)
+            and not any(unsegmented(char) for char in word)
+        ]
+        counts = Counter(candidates)
+        first_seen = {word: index for index, word in enumerate(reversed(candidates))}
+        return sorted(counts, key=lambda word: (-counts[word], len(candidates) - first_seen[word]))
 
     def _expand_tokens_with_subtokens(self, tokens: set[str]) -> set[str]:
         """Get subtokens from a list of tokens., filtering for stopwords."""

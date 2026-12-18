@@ -126,3 +126,32 @@ def test_expand_tokens_with_subtokens_filters_stopwords_from_subtokens() -> None
     assert "alpha" in expanded
     assert "beta" in expanded
     assert "during" not in expanded
+
+
+@pytest.mark.parametrize(
+    ("text", "jieba_keywords", "expected"),
+    [
+        # Jieba drops these entirely: every letter is its own token.
+        ("الذكاء الاصطناعي يغير طريقة عمل الشركات في العراق", [], {"الذكاء", "الاصطناعي", "الشركات", "العراق"}),
+        ("Искусственный интеллект меняет работу компаний", [], {"Искусственный", "интеллект", "компаний"}),
+        ("Η τεχνητή νοημοσύνη αλλάζει τις εταιρείες", [], {"τεχνητή", "νοημοσύνη", "εταιρείες"}),
+        # Jieba cuts accented words at the accent; the fragments must not survive.
+        (
+            "Le café français est très célèbre à Paris",
+            ["Le", "Paris", "ais", "bre", "caf", "est", "fran", "tr"],
+            {"café", "français", "célèbre", "Le", "Paris"},
+        ),
+    ],
+)
+def test_extract_keywords_restores_words_jieba_cannot_group(
+    fake_jieba: Callable[..., types.ModuleType],
+    text: str,
+    jieba_keywords: list[str],
+    expected: set[str],
+) -> None:
+    fake_jieba(default_tfidf=_RecordingTFIDF(keywords=jieba_keywords))
+
+    keywords = JiebaKeywordTableHandler().extract_keywords(text, max_keywords_per_chunk=10)
+
+    assert expected <= keywords
+    assert not ({"caf", "fran", "ais", "bre", "tr"} & keywords)
