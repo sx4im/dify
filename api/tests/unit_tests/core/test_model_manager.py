@@ -994,9 +994,9 @@ def test_lb_model_manager_fetch_next(mocker: MockerFixture, lb_model_manager: LB
 
     start_index = 0
 
-    def incr(key: str) -> int:
+    def incr(key: str, amount: int = 1) -> int:
         nonlocal start_index
-        start_index += 1
+        start_index += amount
         return start_index
 
     with (
@@ -1009,3 +1009,76 @@ def test_lb_model_manager_fetch_next(mocker: MockerFixture, lb_model_manager: LB
 
         config = lb_model_manager.fetch_next()
         assert config == config3
+
+
+def test_lb_model_manager_fetch_next_concurrent_cursor_advance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A concurrent caller advancing the shared cursor must not make this
+    caller revisit a cooling config and skip the healthy one (#48879)."""
+    redis_client.initialize(redis.Redis())
+    cooling = ModelLoadBalancingConfiguration(id="cooling", name="cooling", credentials={})
+    healthy = ModelLoadBalancingConfiguration(id="healthy", name="healthy", credentials={})
+    manager = LBModelManager(
+        tenant_id="tenant_id",
+        provider="openai",
+        model_type=ModelType.LLM,
+        model="gpt-4",
+        load_balancing_configs=[cooling, healthy],
+    )
+
+    counter = 0
+    visited: list[str] = []
+
+    def incr(key: str, amount: int = 1) -> int:
+        nonlocal counter
+        counter += amount
+        return counter
+
+    def in_cooldown(config: ModelLoadBalancingConfiguration) -> bool:
+        visited.append(config.id)
+        if len(visited) == 1:
+            # A second caller runs to completion here, advancing the
+            # shared cursor past the healthy config.
+            incr("ignored")
+        return config.id == "cooling"
+
+    monkeypatch.setattr(manager, "in_cooldown", in_cooldown)
+
+    with (
+        patch.object(redis_client, "incr", side_effect=incr),
+        patch.object(redis_client, "set", return_value=None),
+        patch.object(redis_client, "expire", return_value=None),
+    ):
+        assert manager.fetch_next() == healthy
+
+    assert visited == ["cooling", "healthy"]
+
+
+def test_lb_model_manager_fetch_next_all_cooling(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis_client.initialize(redis.Redis())
+    configs = [
+        ModelLoadBalancingConfiguration(id=f"id{i}", name=f"config{i}", credentials={}) for i in range(3)
+    ]
+    manager = LBModelManager(
+        tenant_id="tenant_id",
+        provider="openai",
+        model_type=ModelType.LLM,
+        model="gpt-4",
+        load_balancing_configs=configs,
+    )
+
+    visited: list[str] = []
+
+    def in_cooldown(config: ModelLoadBalancingConfiguration) -> bool:
+        visited.append(config.id)
+        return True
+
+    monkeypatch.setattr(manager, "in_cooldown", in_cooldown)
+
+    with (
+        patch.object(redis_client, "incr", return_value=2),
+        patch.object(redis_client, "set", return_value=None),
+        patch.object(redis_client, "expire", return_value=None),
+    ):
+        assert manager.fetch_next() is None
+
+    assert visited == ["id1", "id2", "id0"]
