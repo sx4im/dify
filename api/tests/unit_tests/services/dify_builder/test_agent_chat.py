@@ -93,3 +93,35 @@ def test_completed_draft_history_can_be_reported_without_claiming_a_new_action(m
     assert "may report actions already confirmed" in captured["system"]
     assert "kept as a draft does not mean unapplied" in captured["system"]
     assert "never approve, publish, revert, run, or mutate" in captured["system"]
+
+
+@pytest.mark.parametrize(
+    ("reply_language", "expected"),
+    [("zh-Hans", "session reply language (BCP-47: zh-Hans)"), ("", None)],
+)
+def test_respond_uses_stored_reply_language_only_as_fallback(
+    monkeypatch: pytest.MonkeyPatch, reply_language: str, expected: str | None
+) -> None:
+    captured = {}
+
+    def stream(_model: object, *, system: str, **_kwargs: object) -> Iterator[str]:
+        captured["system"] = system
+        return iter(["ok"])
+
+    monkeypatch.setattr(chat.llm, "invoke_text_stream", stream)
+    chat.respond(
+        object(),
+        {},
+        PcState.FIX_AWAIT_APPROVAL,
+        DifyBuilderContext(reply_language=reply_language),
+        [],
+        {"nodes": []},
+        "OK",
+    )
+
+    assert "same language as the user's input" in captured["system"]
+    if expected is None:
+        assert "BCP-47" not in captured["system"]
+    else:
+        assert "language of the latest user message is unclear" in captured["system"]
+        assert expected in captured["system"]
