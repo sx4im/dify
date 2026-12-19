@@ -31,13 +31,20 @@ const buildDefaultNode = (): Partial<HttpNodeType> => ({
 })
 
 const extractUrlParams = (url: string) => {
-  const urlParts = url.split('?')
-  if (urlParts.length <= 1) return { url, params: '' }
+  const queryIndex = url.indexOf('?')
+  if (queryIndex === -1) return { url, params: '' }
 
-  return {
-    url: urlParts[0],
-    params: urlParts[1]!.replace(/&/g, '\n').replace(/=/g, ': '),
-  }
+  const params = url
+    .slice(queryIndex + 1)
+    .split('&')
+    .map((param) => {
+      const separatorIndex = param.indexOf('=')
+      if (separatorIndex === -1) return param
+      return `${param.slice(0, separatorIndex)}: ${param.slice(separatorIndex + 1)}`
+    })
+    .join('\n')
+
+  return { url: url.slice(0, queryIndex), params }
 }
 
 const getNextArg = (
