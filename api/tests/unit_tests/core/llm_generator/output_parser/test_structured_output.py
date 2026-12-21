@@ -276,7 +276,7 @@ class TestStructuredOutput:
 
     def test_parse_structured_output_non_dict_valid_json(self) -> None:
         # Even if it's valid JSON, if it's not a dict, it should try repair or fail
-        text = '["a", "b"]'
+        text = '[{"key": "value"}]'
         with patch("json_repair.loads") as mock_repair:
             mock_repair.return_value = {"key": "value"}
             assert _parse_structured_output(text) == {"key": "value"}
@@ -370,6 +370,42 @@ class TestStructuredOutput:
     def test_parse_structured_output_skips_consecutive_reasoning_blocks(self) -> None:
         text = ' \n<Think>{"draft": 1}</THINK>\n<think>{"draft": 2}</think>\n{"answer": "final"}'
         assert _parse_structured_output(text) == {"answer": "final"}
+
+    def test_parse_structured_output_valid_after_empty_reasoning_block_skips_repair(self) -> None:
+        # Bedrock with thinking_display=omitted prefixes an empty block; the
+        # valid answer after it must strict-parse without json_repair.
+        text = '<think>\n\n</think>{"key": "value"}'
+        with patch("json_repair.loads") as mock_repair:
+            assert _parse_structured_output(text) == {"key": "value"}
+            mock_repair.assert_not_called()
+
+    @pytest.mark.parametrize("prefix", ["", "<think>\n\n</think>"])
+    def test_parse_structured_output_stray_quote_is_a_parse_error(self, prefix: str) -> None:
+        # An unescaped quote inside a string value makes json_repair invent
+        # top-level keys ('consider', 'matter?</p><p>Task'); that must surface
+        # as invalid JSON, not as a schema error about invented keys.
+        good = (
+            '{"introduction": "Intro.", "main_content": "<p>Explanation.</p>'
+            '<p><strong>Before continuing, consider:</strong> does X matter?</p><p>Task: do Y.</p>", '
+            '"summary": "Summary.", "key_concepts": ["CONCEPT: a"]}'
+        )
+        bad = prefix + good.replace("Before continuing, consider:", 'Before continuing, "consider":')
+        with pytest.raises(OutputParserError, match="not valid JSON"):
+            _parse_structured_output(bad)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("{'key': 'value'}", {"key": "value"}),
+            ("{key: 'value'}", {"key": "value"}),
+            ('```json\n{"key": "value"}\n```', {"key": "value"}),
+            ('{"key": "value",}', {"key": "value"}),
+        ],
+    )
+    def test_parse_structured_output_repair_with_real_keys_still_works(
+        self, text: str, expected: dict[str, str]
+    ) -> None:
+        assert _parse_structured_output(text) == expected
 
     def test_set_response_format(self) -> None:
         # Test JSON

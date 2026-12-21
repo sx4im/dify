@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Generator, Mapping, Sequence
 from copy import deepcopy
 from enum import StrEnum
@@ -302,46 +303,93 @@ def _handle_prompt_based_schema(
     return updated_prompt
 
 
+_LEADING_THINK_BLOCK = re.compile(r"\s*<think(?:\s[^>]*)?>.*?</think\s*>", re.IGNORECASE | re.DOTALL)
+_IDENTIFIER_KEY = re.compile(r"[A-Za-z_$][\w$-]*|\d+")
+
+
+def _strip_leading_think_blocks(result_text: str) -> str | None:
+    """Return the answer after leading <think> blocks, or None if there is no usable answer.
+
+    Reasoning models (and Bedrock with thinking_display=omitted, which emits an
+    empty block) concatenate the block ahead of the answer. Dropping only the
+    leading prefix keeps literal <think> tags inside the answer intact. An
+    unclosed block, or nothing after the blocks, returns None so the caller
+    keeps the previous repair behaviour for truncated responses.
+    """
+    answer_text = result_text
+    stripped = False
+    while match := _LEADING_THINK_BLOCK.match(answer_text):
+        answer_text = answer_text[match.end() :]
+        stripped = True
+    if not stripped or not answer_text.strip():
+        return None
+    return answer_text.lstrip()
+
+
+def _key_appears_in_source(key: str, source_text: str) -> bool:
+    quoted_forms = {
+        json.dumps(key),
+        json.dumps(key, ensure_ascii=False),
+        "'" + key.replace("\\", "\\\\").replace("'", "\\'") + "'",
+    }
+    if any(re.search(re.escape(form) + r"\s*:", source_text) for form in quoted_forms):
+        return True
+    # json_repair also accepts unquoted identifier keys, e.g. {key: "value"}.
+    return bool(_IDENTIFIER_KEY.fullmatch(key) and re.search(r"(?<![\w$-])" + re.escape(key) + r"\s*:", source_text))
+
+
+def _repair_invented_keys(repaired: Any, source_text: str) -> list[str]:
+    """Keys in the repaired output that never appear as keys in the model text.
+
+    A stray unescaped quote inside a string value makes json_repair split the
+    string and turn the following words into new keys. Those keys then fail
+    schema validation as "Additional properties", naming a key the model never
+    wrote. Repair may fix syntax, but it must not invent structure.
+    """
+    invented: list[str] = []
+    match repaired:
+        case dict():
+            for key, value in repaired.items():
+                if isinstance(key, str) and not _key_appears_in_source(key, source_text):
+                    invented.append(key)
+                invented.extend(_repair_invented_keys(value, source_text))
+        case list():
+            for item in repaired:
+                invented.extend(_repair_invented_keys(item, source_text))
+    return invented
+
+
 def _parse_structured_output(result_text: str) -> Mapping[str, Any]:
-    structured_output: Mapping[str, Any] = {}
-    parsed: Mapping[str, Any] = {}
-    try:
-        parsed = TypeAdapter(Mapping).validate_json(result_text)
+    # Strip a leading reasoning block before the strict parse, so a valid
+    # answer after an empty <think> block does not depend on json_repair.
+    answer_text = _strip_leading_think_blocks(result_text)
+    candidates = [answer_text, result_text] if answer_text is not None else [result_text]
+    for index, candidate_text in enumerate(candidates):
+        try:
+            parsed = TypeAdapter(Mapping).validate_json(candidate_text)
+        except ValidationError as caught_error:
+            # if the candidate is not valid json, try to repair it
+            temp_parsed = json_repair.loads(candidate_text)
+            match temp_parsed:
+                case dict():
+                    structured_output = cast(dict, temp_parsed)
+                case list():
+                    structured_output = next((item for item in temp_parsed if isinstance(item, dict)), {})
+                case _:
+                    if index + 1 < len(candidates):
+                        # The answer after the reasoning block cannot be repaired;
+                        # keep whatever the full text repaired to before.
+                        continue
+                    raise OutputParserError(f"Failed to parse structured output: {result_text}") from caught_error
+            if _repair_invented_keys(structured_output, candidate_text):
+                raise OutputParserError(
+                    f"Failed to parse structured output, model output was not valid JSON: {result_text}"
+                ) from caught_error
+            return structured_output
         if not isinstance(parsed, dict):
             raise OutputParserError(f"Failed to parse structured output: {result_text}")
-        structured_output = parsed
-    except ValidationError as caught_error:
-        # if the result_text is not a valid json, try to repair it
-        temp_parsed = json_repair.loads(result_text)
-        if isinstance(temp_parsed, list) and result_text.lstrip().lower().startswith("<think"):
-            # The response opens with a reasoning block and repaired into several objects.
-            # Reasoning models emit their chain of thought in a <think> block that the provider
-            # concatenates ahead of the answer, so a JSON object inside the reasoning becomes one
-            # of those candidates and the first one wins. Repair what follows the leading blocks
-            # instead, and keep that result only if it still yields candidates, so a truncated
-            # response behaves as it did before. This drops a prefix rather than substituting
-            # every <think> block, which would also empty literal tags inside the answer.
-            answer_text = result_text.lstrip()
-            while answer_text.lower().startswith("<think"):
-                close_index = answer_text.lower().find("</think>")
-                if close_index < 0:
-                    answer_text = ""
-                    break
-                answer_text = answer_text[close_index + len("</think>") :].lstrip()
-            if answer_text:
-                reparsed = json_repair.loads(answer_text)
-                if isinstance(reparsed, dict | list):
-                    temp_parsed = reparsed
-        match temp_parsed:
-            case dict():
-                pass
-            case list():
-                # handle reasoning model like deepseek-r1 got '<think>\n\n</think>\n' prefix
-                temp_parsed = next((item for item in temp_parsed if isinstance(item, dict)), {})
-            case _:
-                raise OutputParserError(f"Failed to parse structured output: {result_text}") from caught_error
-        structured_output = cast(dict, temp_parsed)
-    return structured_output
+        return parsed
+    raise OutputParserError(f"Failed to parse structured output: {result_text}")
 
 
 def _prepare_schema_for_model(provider: str, model_schema: AIModelEntity, schema: Mapping):
