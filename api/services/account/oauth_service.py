@@ -33,6 +33,7 @@ from services.entities.account_oauth_entities import (
 
 _BANNED_ACCOUNT_STATUS = "banned"
 _PENDING_ACCOUNT_STATUS = "pending"
+_UNINITIALIZED_ACCOUNT_STATUS = "uninitialized"
 
 
 class OAuthProviderGateway(Protocol):
@@ -156,7 +157,13 @@ class AccountOAuthService:
         with self._account_claims.acquire_account(account.id) as account_claim:
             if command.mode == LoginMode.CONSOLE:
                 if self._defer_workspace_creation:
-                    if not self._memberships.has_active_membership(account.id):
+                    if not self._memberships.has_active_membership(
+                        account.id
+                    ) or account.status == _UNINITIALIZED_ACCOUNT_STATUS:
+                        # An uninitialized Account that already holds a
+                        # membership (RBAC direct-join) still needs
+                        # activation to repair its status; activation
+                        # reuses the membership instead of creating one.
                         account_claim.ensure_owned()
                         self._workspaces.activate_default_workspace(account.id)
                         account_claim.ensure_owned()
@@ -245,6 +252,12 @@ class AccountOAuthService:
                 if self._workspace_policy.is_creation_allowed():
                     with suppress(OAuthWorkspaceCreationNotAllowedError):
                         self._workspaces.activate_default_workspace(invitation.account_id)
+                account_claim.ensure_owned()
+            elif invitation.account_status == _UNINITIALIZED_ACCOUNT_STATUS:
+                # Already joined before initializing; activation repairs
+                # the Account status and reuses the invited workspace.
+                account_claim.ensure_owned()
+                self._workspaces.activate_default_workspace(invitation.account_id)
                 account_claim.ensure_owned()
         identity_claim.ensure_owned()
         tokens = self._sessions.login(invitation.account_id, ip_address=command.ip_address)

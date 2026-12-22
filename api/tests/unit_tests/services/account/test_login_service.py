@@ -435,6 +435,24 @@ def test_cloud_email_login_prepares_a_workspace_for_the_console_session(existing
         assert dependencies.accounts_provisioning.account_only_calls[0]["status"] == "uninitialized"
 
 
+@pytest.mark.parametrize("login", ["password", "email_code"])
+def test_cloud_login_initializes_uninitialized_account_with_membership(login: str) -> None:
+    """An RBAC-invited Account that never initialized must recover on sign-in."""
+    dependencies = Dependencies()
+    dependencies.accounts.candidates = [_account(status="uninitialized")]
+    dependencies.workspaces.active = True
+    service = dependencies.service(defer_workspace_creation=True)
+
+    if login == "password":
+        result = service.login_with_password(_password_command())
+        assert result.tokens == TOKENS
+        assert result.workspace_found is True
+    else:
+        assert service.login_with_email_code(_email_code_command()) == TOKENS
+
+    assert dependencies.workspaces_provisioning.account_ids == ["account-1"]
+
+
 def test_password_login_issues_session_and_resets_failures() -> None:
     dependencies = Dependencies()
     dependencies.accounts.candidates = [_account()]

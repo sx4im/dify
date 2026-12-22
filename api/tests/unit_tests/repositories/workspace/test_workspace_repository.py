@@ -592,6 +592,34 @@ class TestWorkspaceRepositoryCases:
         assert repository.active_owner_id("missing") is None
 
     @staticmethod
+    def test_upsert_member_initializes_uninitialized_account(
+        sqlite_session_factory: sessionmaker[Session],
+    ) -> None:
+        """Direct-joining a workspace completes onboarding for deferred accounts."""
+        with sqlite_session_factory.begin() as session:
+            workspace = make_tenant("invite-workspace")
+            candidate = make_account(
+                "invited", status=AccountStatus.UNINITIALIZED, created_at=datetime(2026, 1, 1)
+            )
+            session.add_all([workspace, candidate])
+
+        repository = WorkspaceRepository(sqlite_session_factory)
+        result = repository.upsert_member(
+            workspace_id=workspace.id,
+            account_id=candidate.id,
+            role=TenantAccountRole.NORMAL,
+        )
+
+        assert result.created is True
+        assert result.account_status == AccountStatus.ACTIVE.value
+        with sqlite_session_factory() as session:
+            persisted = session.get(Account, candidate.id)
+            assert persisted is not None
+            assert persisted.status == AccountStatus.ACTIVE
+            assert persisted.initialized_at is not None
+            assert persisted.first_workspace_created_at is None
+
+    @staticmethod
     def test_upsert_member_rejects_a_second_workspace_owner(
         sqlite_session_factory: sessionmaker[Session],
     ) -> None:

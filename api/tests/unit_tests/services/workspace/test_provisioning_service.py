@@ -648,6 +648,35 @@ def test_invited_membership_does_not_create_a_personal_workspace_or_start_activa
         assert session.scalars(select(Tenant.id)).all() == [workspace_id]
 
 
+def test_activation_initializes_uninitialized_account_with_invited_membership(
+    gateway: tuple[WorkspaceProvisioningService, Signal], sqlite_session_factory: sessionmaker[Session]
+) -> None:
+    """RBAC direct-join can leave an uninitialized Account holding a membership.
+
+    Activation on next sign-in must repair the status, keep the invited
+    workspace, and not record a first-workspace creation.
+    """
+    service, _ = gateway
+    with sqlite_session_factory.begin() as session:
+        account = Account(name="Invited", email="invited@example.com", status=AccountStatus.UNINITIALIZED)
+        workspace = Tenant(name="Team")
+        session.add_all([account, workspace])
+        session.add(TenantAccountJoin(account_id=account.id, tenant_id=workspace.id, role=TenantAccountRole.NORMAL))
+        account_id, workspace_id = account.id, workspace.id
+
+    result = service.activate(account_id, name="Ignored")
+
+    assert result.workspace_id == workspace_id
+    assert result.first_workspace_created_at is None
+    with sqlite_session_factory() as session:
+        persisted = session.get(Account, account_id)
+        assert persisted is not None
+        assert persisted.status == AccountStatus.ACTIVE
+        assert persisted.initialized_at is not None
+        assert persisted.first_workspace_created_at is None
+        assert session.scalars(select(Tenant.id)).all() == [workspace_id]
+
+
 def test_removed_workspace_does_not_reset_builder_origin(
     gateway: tuple[WorkspaceProvisioningService, Signal], sqlite_session_factory: sessionmaker[Session]
 ) -> None:

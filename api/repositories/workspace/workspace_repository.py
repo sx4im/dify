@@ -158,7 +158,11 @@ class WorkspaceRepository(
                 session.rollback()
                 raise
             if result is None:
-                session.rollback()
+                # Preparation may have repaired an uninitialized Account that
+                # already has a membership; that update must survive even
+                # though no workspace was created. Other early returns write
+                # nothing, so committing is a no-op for them.
+                session.commit()
                 return None
             try:
                 session.commit()
@@ -206,6 +210,14 @@ class WorkspaceRepository(
                 .limit(2)
             ).all()
             if only_if_no_active_workspace and active_workspace_ids:
+                # An invited Account can hold a membership while registration
+                # still left it uninitialized. The membership completes
+                # onboarding, so activate it instead of leaving sign-in to
+                # fail on account_not_initialized. first_workspace_created_at
+                # stays unset: joining is not creating.
+                if owner is not None and owner.status == AccountStatus.UNINITIALIZED:
+                    owner.status = AccountStatus.ACTIVE
+                    owner.initialized_at = naive_utc_now()
                 return None
             if first_workspace_after_joining is not None and active_workspace_ids != [first_workspace_after_joining]:
                 return None
@@ -681,6 +693,14 @@ class WorkspaceRepository(
                 session.add(TenantAccountJoin(tenant_id=workspace_id, account_id=account_id, role=role))
             else:
                 membership.role = role
+            # Joining a workspace completes onboarding for an Account that
+            # deferred registration left uninitialized (e.g. an RBAC invite
+            # direct-join). Without this the membership exists but Console
+            # sign-in skips activation and profile reads fail. Other
+            # statuses keep their existing lifecycle owners.
+            if account.status == AccountStatus.UNINITIALIZED:
+                account.status = AccountStatus.ACTIVE
+                account.initialized_at = naive_utc_now()
             if role == TenantAccountRole.OWNER:
                 owner_id = session.scalar(
                     select(TenantAccountJoin.account_id)

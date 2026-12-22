@@ -265,9 +265,16 @@ class ConsoleAuthenticationService:
             if invitation is not None and invitation.account_id == account.id:
                 if not invited_account_has_workspace:
                     self._provision_invitation_workspace_if_allowed(account.id)
+                elif account.status == "uninitialized":
+                    # Already joined (e.g. RBAC direct-join) before ever
+                    # initializing: activation repairs the Account status
+                    # without creating a personal workspace.
+                    self._activate_console_workspace(account.id)
             else:
                 workspace_found = self._workspaces.has_active_for_account(account.id)
-                if not workspace_found:
+                if workspace_found and account.status == "uninitialized":
+                    self._activate_console_workspace(account.id)
+                elif not workspace_found:
                     if self._defer_workspace_creation:
                         self._activate_console_workspace(account.id)
                         workspace_found = True
@@ -416,10 +423,17 @@ class ConsoleAuthenticationService:
                     raise account_errors.LoginWorkspaceLimitError from error
 
         if command.mode == LoginMode.CONSOLE:
+            has_workspace = self._workspaces.has_active_for_account(account_id)
             if invitation is not None:
-                if not self._workspaces.has_active_for_account(account_id):
+                if not has_workspace:
                     self._provision_invitation_workspace_if_allowed(account_id)
-            elif self._defer_workspace_creation and not self._workspaces.has_active_for_account(account_id):
+                elif account is not None and account.status == "uninitialized":
+                    self._activate_console_workspace(account_id)
+            elif has_workspace and account is not None and account.status == "uninitialized":
+                # Membership exists but registration left the Account
+                # uninitialized; activation repairs the status in place.
+                self._activate_console_workspace(account_id)
+            elif self._defer_workspace_creation and not has_workspace:
                 self._activate_console_workspace(account_id)
 
         tokens = self._issue_session(

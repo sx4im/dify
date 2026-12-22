@@ -408,6 +408,18 @@ def test_cloud_oauth_login_prepares_a_workspace_for_the_console_session(new_acco
     assert harness.runtime.logins == [(account_id, "203.0.113.10")]
 
 
+def test_cloud_oauth_login_initializes_uninitialized_account_with_membership() -> None:
+    """Membership alone must not skip activation for an uninitialized Account."""
+    harness = _harness(defer_workspace_creation=True)
+    _bind_identity(harness, _account(status="uninitialized"))
+
+    result = harness.service.complete_authorization(_command())
+
+    assert isinstance(result, OAuthSignInResult)
+    assert harness.runtime.created_accounts == ["account-1"]
+    assert harness.runtime.logins == [("account-1", "203.0.113.10")]
+
+
 def test_start_authorization_delegates_to_configured_provider() -> None:
     harness = _harness()
     request = OAuthAuthorizationRequest(invite_token="invite", timezone="Asia/Shanghai")
