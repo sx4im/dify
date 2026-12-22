@@ -10,7 +10,8 @@ from functools import partial
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.chart import BarChart, Reference
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -454,6 +455,38 @@ def test_parse_csv_dataset_rejects_unterminated_quote() -> None:
             b'index,query,expected_output\n7,"unfinished,answer\n8,second,reference\n',
             "dataset.csv",
         )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"index,query,expected_output\n7,hello,world\n",  # CSV renamed to .xlsx
+        b"",  # empty / partly downloaded upload
+        bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512,  # legacy .xls / password-protected workbook
+    ],
+)
+def test_parse_xlsx_dataset_rejects_unreadable_workbook(content: bytes) -> None:
+    with pytest.raises(EvaluationDatasetInvalidError, match="XLSX file could not be read"):
+        EvaluationService._parse_dataset(content, "dataset.xlsx")
+
+
+def test_parse_xlsx_dataset_rejects_chart_sheet_as_active_sheet() -> None:
+    workbook = Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    worksheet.append(["index", "query", "expected_output"])
+    worksheet.append([7, "hello", "world"])
+    chart_sheet = workbook.create_chartsheet("Chart")
+    chart = BarChart()
+    chart.add_data(Reference(worksheet, min_col=1, min_row=1, max_row=2))
+    chart_sheet.add_chart(chart)
+    workbook.active = 1
+    uploaded = io.BytesIO()
+    workbook.save(uploaded)
+    workbook.close()
+
+    with pytest.raises(EvaluationDatasetInvalidError, match="active sheet is a chart sheet"):
+        EvaluationService._parse_dataset(uploaded.getvalue(), "dataset.xlsx")
 
 
 def test_parse_csv_dataset_preserves_quoted_multiline_input() -> None:

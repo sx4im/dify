@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import uuid
+import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -11,8 +12,10 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, TypedDict
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.chartsheet.chartsheet import Chartsheet
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import delete, event, select
 from sqlalchemy.orm import Session
 
@@ -3067,20 +3070,37 @@ class EvaluationService:
         input_types: Mapping[str, str] | None = None,
     ) -> list[EvaluationDatasetInput]:
         """Parse evaluation dataset from XLSX bytes."""
-        wb = load_workbook(io.BytesIO(xlsx_content), read_only=True)
-        ws = wb.active
-        if ws is None:
-            raise EvaluationDatasetInvalidError("XLSX file has no active worksheet.")
-
-        rows = list(ws.iter_rows(values_only=True))
-        if len(rows) < 2:
-            raise EvaluationDatasetInvalidError("Dataset must have at least a header row and one data row.")
-
-        headers = [str(h).strip() if h is not None else "" for h in rows[0]]
-        if not headers or headers[0].lower() != "index":
-            raise EvaluationDatasetInvalidError("First column header must be 'index'.")
+        # A renamed CSV/.xls, a password-protected or partly downloaded file,
+        # and a workbook with corrupt XML parts all fail inside openpyxl.
+        # Those are dataset validation errors (HTTP 400), not server errors,
+        # matching how malformed CSV is handled below. SyntaxError covers the
+        # XML parse errors openpyxl raises for corrupt workbook parts.
+        read_errors = (zipfile.BadZipFile, InvalidFileException, KeyError, OSError, SyntaxError, ValueError, EOFError)
+        try:
+            wb = load_workbook(io.BytesIO(xlsx_content), read_only=True)
+        except read_errors as e:
+            raise EvaluationDatasetInvalidError("XLSX file could not be read.") from e
 
         try:
+            ws = wb.active
+            if ws is None:
+                raise EvaluationDatasetInvalidError("XLSX file has no active worksheet.")
+            if isinstance(ws, Chartsheet):
+                raise EvaluationDatasetInvalidError(
+                    "XLSX active sheet is a chart sheet. Select the dataset worksheet and save the file again."
+                )
+
+            try:
+                rows = list(ws.iter_rows(values_only=True))
+            except read_errors as e:
+                raise EvaluationDatasetInvalidError("XLSX file could not be read.") from e
+            if len(rows) < 2:
+                raise EvaluationDatasetInvalidError("Dataset must have at least a header row and one data row.")
+
+            headers = [str(h).strip() if h is not None else "" for h in rows[0]]
+            if not headers or headers[0].lower() != "index":
+                raise EvaluationDatasetInvalidError("First column header must be 'index'.")
+
             return cls._rows_to_dataset_items(rows, input_types=input_types)
         finally:
             wb.close()
