@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Never
 from unittest.mock import MagicMock, patch
@@ -11,6 +12,11 @@ from redis import RedisError
 
 from core.plugin.entities.marketplace import MarketplacePluginSnapshot
 from core.plugin.entities.plugin import PluginCategory, PluginInstallationSource
+from core.plugin.entities.plugin_daemon import (
+    PluginInstallTask,
+    PluginInstallTaskStartResponse,
+    PluginInstallTaskStatus,
+)
 from models.account import (
     TenantPluginAutoUpgradeCategory,
     TenantPluginAutoUpgradeMode,
@@ -332,6 +338,140 @@ class TestErrorIsolation:
 
         assert any("foo" in s for s in seen)
         assert any("bar" in s for s in seen)
+
+
+def _make_install_task(status: PluginInstallTaskStatus) -> PluginInstallTask:
+    now = datetime.now(UTC)
+    return PluginInstallTask(
+        id="task-1",
+        created_at=now,
+        updated_at=now,
+        status=status,
+        total_plugins=1,
+        completed_plugins=1 if status == PluginInstallTaskStatus.Success else 0,
+        plugins=[],
+    )
+
+
+class TestProviderCacheInvalidatedAfterUpgrade:
+    """
+    Regression tests for the auto-upgrade cache race: the provider cache is
+    invalidated when the daemon accepts the upgrade, so a read during the
+    transition can cache the old version for the full TTL. The scheduled
+    path must track the upgrade task to completion so the cache is
+    invalidated again once the new version is installed.
+    """
+
+    def test_polls_upgrade_task_until_terminal(self) -> None:
+        result = PluginInstallTaskStartResponse(all_installed=False, task_id="task-1")
+        statuses = [
+            _make_install_task(PluginInstallTaskStatus.Running),
+            _make_install_task(PluginInstallTaskStatus.Running),
+            _make_install_task(PluginInstallTaskStatus.Success),
+        ]
+        with (
+            patch(f"{MODULE}.PluginService.fetch_install_task", side_effect=statuses) as fetch_mock,
+            patch(f"{MODULE}.time.sleep") as sleep_mock,
+        ):
+            upgrade_module._invalidate_provider_cache_after_upgrade("tenant-1", result)
+
+        assert fetch_mock.call_count == 3
+        fetch_mock.assert_called_with("tenant-1", "task-1")
+        assert sleep_mock.call_count == 2
+
+    def test_already_terminal_task_invalidates_without_polling(self) -> None:
+        result = PluginInstallTaskStartResponse(
+            all_installed=True,
+            task_id="task-1",
+            task=_make_install_task(PluginInstallTaskStatus.Success),
+        )
+        with (
+            patch(f"{MODULE}.PluginService.fetch_install_task") as fetch_mock,
+            patch(f"{MODULE}.PluginService.invalidate_plugin_model_providers_cache") as invalidate_mock,
+        ):
+            upgrade_module._invalidate_provider_cache_after_upgrade("tenant-1", result)
+
+        fetch_mock.assert_not_called()
+        invalidate_mock.assert_called_once_with("tenant-1")
+
+    def test_missing_task_id_invalidates_without_polling(self) -> None:
+        result = PluginInstallTaskStartResponse(all_installed=True, task_id="")
+        with (
+            patch(f"{MODULE}.PluginService.fetch_install_task") as fetch_mock,
+            patch(f"{MODULE}.PluginService.invalidate_plugin_model_providers_cache") as invalidate_mock,
+        ):
+            upgrade_module._invalidate_provider_cache_after_upgrade("tenant-1", result)
+
+        fetch_mock.assert_not_called()
+        invalidate_mock.assert_called_once_with("tenant-1")
+
+    def test_fetch_failure_does_not_stop_tracking(self) -> None:
+        result = PluginInstallTaskStartResponse(all_installed=False, task_id="task-1")
+        with (
+            patch(
+                f"{MODULE}.PluginService.fetch_install_task",
+                side_effect=[RuntimeError("daemon unavailable"), _make_install_task(PluginInstallTaskStatus.Failed)],
+            ) as fetch_mock,
+            patch(f"{MODULE}.time.sleep"),
+        ):
+            upgrade_module._invalidate_provider_cache_after_upgrade("tenant-1", result)
+
+        assert fetch_mock.call_count == 2
+
+    def test_gives_up_after_timeout(self) -> None:
+        result = PluginInstallTaskStartResponse(all_installed=False, task_id="task-1")
+        with (
+            patch(
+                f"{MODULE}.PluginService.fetch_install_task",
+                return_value=_make_install_task(PluginInstallTaskStatus.Running),
+            ) as fetch_mock,
+            patch.object(upgrade_module, "UPGRADE_TASK_WAIT_TIMEOUT_SECONDS", 0),
+            patch(f"{MODULE}.time.sleep") as sleep_mock,
+        ):
+            upgrade_module._invalidate_provider_cache_after_upgrade("tenant-1", result)
+
+        fetch_mock.assert_called_once_with("tenant-1", "task-1")
+        sleep_mock.assert_not_called()
+
+    def test_read_during_upgrade_does_not_pin_old_version(self) -> None:
+        """End to end: a provider read caching the old version mid-upgrade is
+        cleared once the scheduled upgrade completes, so the next lookup
+        resolves the new version instead of the retired one."""
+        plugin = _make_plugin("acme/foo", "1.0.0")
+        manifest = _make_manifest("acme/foo", "1.0.1")
+        cache: dict[str, str] = {"providers": plugin.plugin_unique_identifier}
+
+        def _upgrade(tenant_id: str, original: str, new: str) -> PluginInstallTaskStartResponse:
+            # Service invalidates on task start; a concurrent read then
+            # caches the still-running old version in the new generation.
+            cache.clear()
+            cache["providers"] = original
+            return PluginInstallTaskStartResponse(all_installed=False, task_id="task-1")
+
+        def _fetch_install_task(tenant_id: str, task_id: str) -> PluginInstallTask:
+            # Mirrors PluginService.fetch_install_task: terminal status
+            # invalidates the tenant provider cache.
+            cache.clear()
+            return _make_install_task(PluginInstallTaskStatus.Success)
+
+        fake_manager = MagicMock()
+        fake_manager.list_plugins.return_value = [plugin]
+        with (
+            patch(f"{MODULE}.PluginInstaller", return_value=fake_manager),
+            patch(f"{MODULE}.marketplace_batch_fetch_plugin_manifests", return_value=[manifest]),
+            patch(f"{MODULE}.PluginService.upgrade_plugin_with_marketplace", side_effect=_upgrade),
+            patch(f"{MODULE}.PluginService.fetch_install_task", side_effect=_fetch_install_task),
+        ):
+            upgrade_module._process_tenant_plugin_autoupgrade_check(
+                "tenant-1",
+                TenantPluginAutoUpgradeStrategySetting.LATEST,
+                0,
+                TenantPluginAutoUpgradeMode.ALL,
+                [],
+                [],
+            )
+
+        assert cache == {}
 
 
 def _make_declaration(plugin_id: str, latest_version: str) -> SimpleNamespace:

@@ -13,6 +13,7 @@ from redis import RedisError
 from core.helper.marketplace import batch_fetch_plugin_manifests, get_plugin_pkg_url
 from core.plugin.entities.marketplace import MarketplacePluginDeclaration, MarketplacePluginSnapshot
 from core.plugin.entities.plugin import PluginInstallation, PluginInstallationSource
+from core.plugin.entities.plugin_daemon import PluginInstallTaskStartResponse
 from core.plugin.impl.plugin import PluginInstaller
 from core.plugin.plugin_service import PluginService
 from extensions.ext_redis import redis_client
@@ -35,6 +36,11 @@ RETRY_TIMES_OF_ONE_PLUGIN_IN_ONE_TENANT = 3
 CACHE_REDIS_KEY_PREFIX = "plugin_autoupgrade_check_task:cached_plugin_snapshot:"
 CACHE_REDIS_TTL = 60 * 60  # 1 hour
 COORDINATION_HEADER = "plugin_autoupgrade_check"
+# Bounded wait for one daemon upgrade task to reach a terminal status. The
+# check task's own hard limit is 30 minutes, so this stays well inside it
+# even when several plugins upgrade in one run.
+UPGRADE_TASK_WAIT_TIMEOUT_SECONDS = 5 * 60
+UPGRADE_TASK_POLL_INTERVAL_SECONDS = 2.0
 
 # A cached miss is stored as JSON null, so None has to stay a valid payload.
 _CACHED_MANIFEST_ADAPTER = TypeAdapter(MarketplacePluginSnapshot | None)
@@ -266,6 +272,54 @@ def _retry_admission(task: Task, reservation: CheckReservation, exc: RedisError 
     logger.info("expired deferred plugin upgrade check for tenant %s", reservation.tenant_id)
 
 
+def _invalidate_provider_cache_after_upgrade(tenant_id: str, result: object) -> None:
+    """Invalidate the tenant provider cache once an upgrade task finishes.
+
+    upgrade_plugin_with_marketplace invalidates the cache as soon as the
+    daemon accepts the upgrade. A provider read during the transition can
+    then cache the still-running old version in the new generation, and
+    nothing on the scheduled path invalidated again after completion, so
+    dispatches kept targeting the retired runtime until the cache TTL
+    expired. Tracking the returned task to a terminal status closes that
+    window: fetch_install_task invalidates on terminal status, and the
+    already-finished case invalidates here directly.
+    """
+    if not isinstance(result, PluginInstallTaskStartResponse):
+        return
+
+    if result.task is not None and result.task.status in PluginService.PLUGIN_INSTALL_TASK_TERMINAL_STATUSES:
+        PluginService.invalidate_plugin_model_providers_cache(tenant_id)
+        return
+
+    if not result.task_id:
+        # No task to track (already installed): the upgrade is done, so a
+        # read that raced the start-of-upgrade invalidation must not stick.
+        PluginService.invalidate_plugin_model_providers_cache(tenant_id)
+        return
+
+    deadline = time.monotonic() + UPGRADE_TASK_WAIT_TIMEOUT_SECONDS
+    while True:
+        try:
+            task = PluginService.fetch_install_task(tenant_id, result.task_id)
+        except Exception:
+            logger.exception(
+                "failed to fetch plugin upgrade task %s for tenant %s", result.task_id, tenant_id
+            )
+            task = None
+        if task is not None and task.status in PluginService.PLUGIN_INSTALL_TASK_TERMINAL_STATUSES:
+            return
+        if time.monotonic() >= deadline:
+            logger.warning(
+                "plugin upgrade task %s for tenant %s did not finish within %ss; "
+                "provider cache will refresh on the next terminal task read",
+                result.task_id,
+                tenant_id,
+                UPGRADE_TASK_WAIT_TIMEOUT_SECONDS,
+            )
+            return
+        time.sleep(UPGRADE_TASK_POLL_INTERVAL_SECONDS)
+
+
 def _process_tenant_plugin_autoupgrade_check(
     tenant_id: str,
     strategy_setting: TenantPluginAutoUpgradeStrategySetting,
@@ -383,11 +437,12 @@ def _process_tenant_plugin_autoupgrade_check(
                         # Use the service that downloads and uploads the package to the daemon
                         # first; calling manager.upgrade_plugin directly skips that step and the
                         # daemon fails because the package never reaches its local bucket.
-                        _ = PluginService.upgrade_plugin_with_marketplace(
+                        result = PluginService.upgrade_plugin_with_marketplace(
                             tenant_id,
                             original_unique_identifier,
                             new_unique_identifier,
                         )
+                        _invalidate_provider_cache_after_upgrade(tenant_id, result)
                 except Exception as e:
                     click.echo(click.style(f"Error when upgrading plugin: {e}", fg="red"))
                     # traceback.print_exc()
