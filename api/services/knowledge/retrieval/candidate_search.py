@@ -600,7 +600,7 @@ class CandidateSearch:
     ) -> list[Document]:
         if dataset.provider == "external" and query:
             config = ExternalRetrievalConfig.from_mapping(dataset.retrieval_model)
-            if override_top_k:
+            if override_top_k or (config is not None and config.top_k is not None and config.top_k < top_k):
                 config = ExternalRetrievalConfig(
                     top_k=top_k,
                     score_threshold=config.score_threshold if config else 0.0,
@@ -635,14 +635,16 @@ class CandidateSearch:
         )
         if top_k <= 0:
             return []
+        # The dataset cap sizes the candidate pool, but it must never starve a
+        # larger requested top_k: the finalizer can only cut candidates down
+        # to the requested count, it cannot recover results never retrieved.
+        configured_top_k = model.get("top_k", 4)
+        if not isinstance(configured_top_k, int) or isinstance(configured_top_k, bool):
+            configured_top_k = 4
         effective_top_k = (
             top_k
             if override_top_k or dataset.indexing_technique == IndexTechniqueType.ECONOMY
-            else (
-                configured
-                if isinstance(configured := model.get("top_k", 4), int) and not isinstance(configured, bool)
-                else 4
-            )
+            else max(top_k, configured_top_k)
         )
         physical_document_ids = (
             list(document_filter.physical_document_ids)

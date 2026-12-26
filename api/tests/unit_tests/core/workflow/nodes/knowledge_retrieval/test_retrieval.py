@@ -367,7 +367,46 @@ def test_dataset_retrieval_treats_null_reranking_mode_as_reranking_model(
     assert call["reranking_mode"] == expected_mode
     expected_reranking_model = expected_model or {"reranking_provider_name": "", "reranking_model_name": ""}
     assert call["reranking_model"] == expected_reranking_model
-    assert call["top_k"] == 3
+    assert call["top_k"] == 4
+
+
+def test_dataset_retrieval_candidate_pool_covers_requested_top_k() -> None:
+    """A dataset cap below the requested top_k must not starve the final result set."""
+    dataset = RetrievalDatasetSnapshot(
+        id=str(uuid4()),
+        tenant_id=str(uuid4()),
+        name="Handbook",
+        description=None,
+        provider="dify",
+        retrieval_model={
+            "search_method": "semantic_search",
+            "reranking_enable": False,
+            "top_k": 2,
+            "score_threshold_enabled": False,
+        },
+        indexing_technique="high_quality",
+        embedding_model_provider="openai",
+        embedding_model="text-embedding-3-small",
+    )
+    internal_retrieval = create_autospec(InternalDatasetCandidateRetriever, instance=True, spec_set=True)
+    no_documents: list[Document] = []
+    internal_retrieval.retrieve.return_value = no_documents
+    search = CandidateSearch(
+        internal_retrieval=internal_retrieval,
+        external_retrieval=create_autospec(ExternalDatasetRetriever, instance=True, spec_set=True),
+        reranker=create_autospec(CandidateReranker, instance=True, spec_set=True),
+    )
+
+    search._retrieve_dataset(
+        dataset=dataset,
+        query="handbook",
+        top_k=8,
+        document_filter=None,
+        metadata_condition=None,
+        attachment_ids=None,
+    )
+
+    assert internal_retrieval.retrieve.call_args.kwargs["top_k"] == 8
 
 
 @pytest.mark.parametrize("phase", ["input", "output"])
