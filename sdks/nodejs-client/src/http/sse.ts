@@ -67,7 +67,11 @@ export const parseSseStream = async function* <T>(stream: Readable): AsyncIterab
   const dataLines: string[] = []
 
   const emitEvent = function* (): Iterable<StreamEvent<T>> {
-    if (!eventName && dataLines.length === 0) {
+    if (dataLines.length === 0) {
+      // Per the SSE dispatch algorithm, a block without data fields is not
+      // dispatched and its event name is cleared. An explicit empty `data:`
+      // field still counts, since it leaves one (empty) entry in dataLines.
+      eventName = undefined
       return
     }
     const raw = dataLines.join('\n')

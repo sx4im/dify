@@ -120,6 +120,23 @@ describe('sse parsing', () => {
     expect(events[0]!.data).toEqual({ answer: 'hi' })
   })
 
+  it('skips blocks with no data fields but keeps explicit empty data', async () => {
+    const stream = Readable.from([
+      'event: progress\r\n\r\n',
+      'data: {"answer":"hello"}\r\n\r\n',
+      'event: ping\ndata:\n\n',
+      'event: trailing',
+    ])
+    const events = []
+    for await (const event of parseSseStream(stream)) {
+      events.push(event)
+    }
+    expect(events).toEqual([
+      { event: undefined, data: { answer: 'hello' }, raw: '{"answer":"hello"}' },
+      { event: 'ping', data: null, raw: '' },
+    ])
+  })
+
   it('handles multi-line data payloads', async () => {
     const stream = Readable.from(['data: line1\n', 'data: line2\n', '\n'])
     const events: Array<{ event?: string; data: unknown; raw: string }> = []
