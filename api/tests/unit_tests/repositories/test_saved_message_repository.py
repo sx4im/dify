@@ -1,9 +1,10 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from enums.creator import CreatorUserRole
@@ -186,6 +187,46 @@ def test_list_excludes_saved_messages_outside_actor_scope(
     )
 
     assert [record.id for record in result.data] == [owned.id]
+
+
+def test_list_page_does_not_bind_every_saved_message_id(
+    sqlite_session_factory: sessionmaker[Session],
+    sqlite_engine: Engine,
+) -> None:
+    actor = SavedMessageActor.account(_ACCOUNT_ID)
+    with sqlite_session_factory.begin() as session:
+        _persist_app(session)
+        messages = [
+            _persist_message(session, actor=actor, created_at=datetime(2026, 1, 1) + timedelta(days=index))
+            for index in range(50)
+        ]
+        for message in messages:
+            _save_message(session, app_id=_APP_ID, actor=actor, message_id=message.id)
+        # A duplicate saved row must not duplicate the message in the page.
+        _save_message(session, app_id=_APP_ID, actor=actor, message_id=messages[-1].id)
+
+    parameter_counts: list[int] = []
+
+    def _record_parameters(
+        _conn: object, _cursor: object, _statement: str, parameters: object, _context: object, _executemany: bool
+    ) -> None:
+        parameter_counts.append(len(parameters))  # type: ignore[arg-type]
+
+    event.listen(sqlite_engine, "before_cursor_execute", _record_parameters)
+    try:
+        result = _repository(sqlite_session_factory).pagination_by_last_id(
+            app_id=_APP_ID,
+            actor=actor,
+            last_id=messages[-1].id,
+            limit=2,
+        )
+    finally:
+        event.remove(sqlite_engine, "before_cursor_execute", _record_parameters)
+
+    assert [record.id for record in result.data] == [messages[-2].id, messages[-3].id]
+    assert result.has_more is True
+    assert parameter_counts
+    assert max(parameter_counts) < 20
 
 
 def test_list_paginates_after_last_id(sqlite_session_factory: sessionmaker[Session]) -> None:

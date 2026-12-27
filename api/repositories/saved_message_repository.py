@@ -1,6 +1,6 @@
 from typing import cast, override
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from configs import dify_config
@@ -34,20 +34,18 @@ class SQLAlchemySavedMessageRepository(SavedMessageStore):
         limit: int,
     ) -> SavedMessagePage:
         with self._session_factory() as session:
-            message_ids = session.scalars(
-                select(SavedMessage.message_id)
-                .where(
-                    SavedMessage.app_id == app_id,
-                    SavedMessage.created_by_role == actor.role,
-                    SavedMessage.created_by == actor.id,
-                )
-                .order_by(SavedMessage.created_at.desc())
-            ).all()
-            if not message_ids:
-                return SavedMessagePage(limit=limit, has_more=False, data=())
-
+            saved_message_scope = (
+                SavedMessage.app_id == app_id,
+                SavedMessage.created_by_role == actor.role,
+                SavedMessage.created_by == actor.id,
+            )
             stmt = select(Message).where(
-                Message.id.in_(message_ids),
+                exists(
+                    select(SavedMessage.id).where(
+                        SavedMessage.message_id == Message.id,
+                        *saved_message_scope,
+                    )
+                ),
                 Message.app_id == app_id,
                 message_actor_scope(
                     app_id,
@@ -59,6 +57,9 @@ class SQLAlchemySavedMessageRepository(SavedMessageStore):
             if last_id:
                 last_message = session.scalar(stmt.where(Message.id == last_id).limit(1))
                 if last_message is None:
+                    has_saved_messages = session.scalar(select(SavedMessage.id).where(*saved_message_scope).limit(1))
+                    if has_saved_messages is None:
+                        return SavedMessagePage(limit=limit, has_more=False, data=())
                     raise LastMessageNotExistsError("The last_id cursor does not belong to the current saved messages.")
                 stmt = stmt.where(
                     or_(
