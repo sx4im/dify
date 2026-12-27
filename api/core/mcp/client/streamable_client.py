@@ -82,22 +82,28 @@ class StreamableHTTPTransport:
         self,
         url: str,
         headers: dict[str, Any] | None = None,
-        timeout: float | timedelta = 30,
-        sse_read_timeout: float | timedelta = 60 * 5,
+        timeout: float | timedelta | None = 30,
+        sse_read_timeout: float | timedelta | None = 60 * 5,
     ):
         """Initialize the StreamableHTTP transport.
 
         Args:
             url: The endpoint URL.
             headers: Optional headers to include in requests.
-            timeout: HTTP timeout for regular operations.
-            sse_read_timeout: Timeout for SSE read operations.
+            timeout: HTTP timeout for regular operations. None uses the default.
+            sse_read_timeout: Timeout for SSE read operations. None uses the default.
         """
         self.url = url
         self.headers = headers or {}
-        self.timeout = timeout.total_seconds() if isinstance(timeout, timedelta) else timeout
+        self.timeout = (
+            30.0 if timeout is None else timeout.total_seconds() if isinstance(timeout, timedelta) else timeout
+        )
         self.sse_read_timeout = (
-            sse_read_timeout.total_seconds() if isinstance(sse_read_timeout, timedelta) else sse_read_timeout
+            300.0
+            if sse_read_timeout is None
+            else sse_read_timeout.total_seconds()
+            if isinstance(sse_read_timeout, timedelta)
+            else sse_read_timeout
         )
         self.session_id: str | None = None
         self.request_headers = {
@@ -482,8 +488,8 @@ class StreamableHTTPTransport:
 def streamablehttp_client(
     url: str,
     headers: dict[str, Any] | None = None,
-    timeout: float | timedelta = 30,
-    sse_read_timeout: float | timedelta = 60 * 5,
+    timeout: float | timedelta | None = 30,
+    sse_read_timeout: float | timedelta | None = 60 * 5,
     terminate_on_close: bool = True,
 ) -> Generator[
     tuple[

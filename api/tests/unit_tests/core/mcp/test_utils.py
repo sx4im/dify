@@ -137,6 +137,8 @@ class TestCreateSSRFProxyMCPHTTPClient:
 
         assert isinstance(client, httpx.Client)
         assert client.follow_redirects is True
+        # An unset timeout must not disable timeouts (httpx.Timeout(None)).
+        assert client.timeout == httpx.Timeout(5.0)
 
         # Clean up
         client.close()
@@ -166,8 +168,9 @@ class TestCreateSSRFProxyMCPHTTPClient:
         assert isinstance(client, httpx.Client)
         # httpx.Client adds default headers, so we just check it's a Headers object
         assert isinstance(client.headers, httpx.Headers)
-        # When no timeout is provided, httpx uses its default timeout
-        assert client.timeout is not None
+        # When no timeout is provided, httpx's default timeout applies;
+        # passing timeout=None through would disable timeouts entirely.
+        assert client.timeout == httpx.Timeout(5.0)
 
         # Clean up
         client.close()

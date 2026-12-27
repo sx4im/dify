@@ -51,21 +51,21 @@ class SSETransport:
         self,
         url: str,
         headers: dict[str, Any] | None = None,
-        timeout: float = 5.0,
-        sse_read_timeout: float = 1 * 60,
+        timeout: float | None = 5.0,
+        sse_read_timeout: float | None = 1 * 60,
     ):
         """Initialize the SSE transport.
 
         Args:
             url: The SSE endpoint URL.
             headers: Optional headers to include in requests.
-            timeout: HTTP timeout for regular operations.
-            sse_read_timeout: Timeout for SSE read operations.
+            timeout: HTTP timeout for regular operations. None uses the default.
+            sse_read_timeout: Timeout for SSE read operations. None uses the default.
         """
         self.url = url
         self.headers = headers or {}
-        self.timeout = timeout
-        self.sse_read_timeout = sse_read_timeout
+        self.timeout = 5.0 if timeout is None else timeout
+        self.sse_read_timeout = 60.0 if sse_read_timeout is None else sse_read_timeout
         self.endpoint_url: str | None = None
         self.event_source: EventSource | None = None
 
@@ -266,8 +266,8 @@ class SSETransport:
 def sse_client(
     url: str,
     headers: dict[str, Any] | None = None,
-    timeout: float = 5.0,
-    sse_read_timeout: float = 1 * 60,
+    timeout: float | None = 5.0,
+    sse_read_timeout: float | None = 1 * 60,
 ) -> Generator[tuple[ReadQueue, WriteQueue]]:
     """
     Client transport for SSE.
@@ -277,8 +277,8 @@ def sse_client(
     Args:
         url: The SSE endpoint URL.
         headers: Optional headers to include in requests.
-        timeout: HTTP timeout for regular operations.
-        sse_read_timeout: Timeout for SSE read operations.
+        timeout: HTTP timeout for regular operations. None uses the default.
+        sse_read_timeout: Timeout for SSE read operations. None uses the default.
 
     Yields:
         Tuple of (read_queue, write_queue) for message communication.
@@ -290,9 +290,13 @@ def sse_client(
 
     executor = ThreadPoolExecutor()
     try:
-        with create_ssrf_proxy_mcp_http_client(headers=transport.headers) as client:
+        with create_ssrf_proxy_mcp_http_client(
+            headers=transport.headers, timeout=httpx.Timeout(transport.timeout)
+        ) as client:
             with ssrf_proxy_sse_connect(
-                url, timeout=httpx.Timeout(timeout, read=sse_read_timeout), client=client
+                url,
+                timeout=httpx.Timeout(transport.timeout, read=transport.sse_read_timeout),
+                client=client,
             ) as event_source:
                 event_source.response.raise_for_status()
 

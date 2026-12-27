@@ -47,8 +47,8 @@ SENT_ERROR_CODE = 32600
 
 
 class TimeoutOptions(TypedDict, total=False):
-    timeout: float | timedelta
-    sse_read_timeout: float | timedelta
+    timeout: float | timedelta | None
+    sse_read_timeout: float | timedelta | None
 
 
 class CloseOptions(TypedDict, total=False):
@@ -142,13 +142,15 @@ def _payloads(q: queue.Queue) -> list[dict[str, object]]:
     ("options", "expected"),
     [
         ({}, httpx.Timeout(30, read=300)),
+        # MCPClient forwards unset timeouts as None; they must not disable timeouts.
+        ({"timeout": None, "sse_read_timeout": None}, httpx.Timeout(30, read=300)),
         ({"timeout": 12, "sse_read_timeout": 34}, httpx.Timeout(12, read=34)),
         (
             {"timeout": timedelta(milliseconds=1500), "sse_read_timeout": timedelta(minutes=2)},
             httpx.Timeout(1.5, read=120),
         ),
     ],
-    ids=["default", "seconds", "timedelta"],
+    ids=["default", "none_falls_back_to_defaults", "seconds", "timedelta"],
 )
 def test_streamablehttp_client_timeout_configuration(
     monkeypatch: pytest.MonkeyPatch, options: TimeoutOptions, expected: httpx.Timeout

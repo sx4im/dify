@@ -23,11 +23,14 @@ def create_ssrf_proxy_mcp_http_client(
 
     Args:
         headers: Optional headers to include in the client
-        timeout: Optional timeout configuration
+        timeout: Optional timeout configuration. None keeps httpx's default
+            timeout; pass httpx.Timeout(None) to disable timeouts explicitly.
 
     Returns:
         Configured httpx.Client with proxy settings
     """
+    if timeout is None:
+        timeout = httpx.Timeout(5.0)
     if dify_config.SSRF_PROXY_ALL_URL:
         return httpx.Client(
             verify=HTTP_REQUEST_NODE_SSL_VERIFY,
