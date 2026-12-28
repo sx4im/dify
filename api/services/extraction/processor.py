@@ -57,6 +57,7 @@ class ExtractProcessor:
     @classmethod
     def load_from_url(cls, url: str, return_text: bool = False) -> list[Document] | str:
         response = remote_fetcher.make_request("GET", url, headers={"User-Agent": USER_AGENT})
+        response.raise_for_status()
 
         with tempfile.TemporaryDirectory() as temp_dir:
             # Derive the suffix from the URL path only: query strings and fragments

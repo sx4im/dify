@@ -140,7 +140,7 @@ class TestExtractProcessorLoaders:
         headers: dict[str, str],
         expected_suffix: str,
     ) -> None:
-        response = httpx.Response(200, headers=headers, content=b"body")
+        response = httpx.Response(200, headers=headers, content=b"body", request=httpx.Request("GET", url))
         monkeypatch.setattr(processor_module.remote_fetcher, "make_request", lambda *_args, **_kwargs: response)
 
         captured: dict[str, str | None] = {}
@@ -171,9 +171,35 @@ class TestExtractProcessorLoaders:
         assert len(docs) == 2
         assert text == "u1\nu2"
 
+    @pytest.mark.parametrize("return_text", [True, False])
+    def test_load_from_url_rejects_http_error_response(
+        self, monkeypatch: pytest.MonkeyPatch, return_text: bool
+    ) -> None:
+        url = "https://example.com/missing-resource"
+        response = httpx.Response(
+            404,
+            headers={"Content-Type": "text/plain; charset=utf-8"},
+            content=b"Not Found: resource does not exist",
+            request=httpx.Request("GET", url),
+        )
+        monkeypatch.setattr(processor_module.remote_fetcher, "make_request", lambda *_args, **_kwargs: response)
+
+        def fail_extract(*_args: object, **_kwargs: object) -> ExtractionResult[Document]:
+            raise AssertionError("extract must not run for an HTTP error response")
+
+        monkeypatch.setattr(ExtractProcessor, "extract", fail_extract)
+
+        with pytest.raises(httpx.HTTPStatusError):
+            ExtractProcessor.load_from_url(url, return_text=return_text)
+
     def test_load_from_url_extracts_long_text_without_upload_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
         content = "a" * 100_000
-        response = httpx.Response(200, headers={"Content-Type": "text/plain"}, content=content.encode())
+        response = httpx.Response(
+            200,
+            headers={"Content-Type": "text/plain"},
+            content=content.encode(),
+            request=httpx.Request("GET", "https://example.com/response.txt"),
+        )
         monkeypatch.setattr(processor_module.remote_fetcher, "make_request", lambda *_args, **_kwargs: response)
         apply_config_overrides(monkeypatch, ETL_TYPE="SelfHosted")
 
@@ -182,7 +208,12 @@ class TestExtractProcessorLoaders:
         assert text == content
 
     def test_load_from_url_extracts_pdf_without_upload_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        response = httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=b"%PDF-1.1 body")
+        response = httpx.Response(
+            200,
+            headers={"Content-Type": "application/pdf"},
+            content=b"%PDF-1.1 body",
+            request=httpx.Request("GET", "https://example.com/report"),
+        )
         monkeypatch.setattr(processor_module.remote_fetcher, "make_request", lambda *_args, **_kwargs: response)
         factory = _patch_all_extractors(monkeypatch)
         apply_config_overrides(monkeypatch, ETL_TYPE="dify")
@@ -202,6 +233,7 @@ class TestExtractProcessorLoaders:
             200,
             headers={"Content-Type": "application/pdf; charset=binary"},
             content=b"%PDF-1.1 body",
+            request=httpx.Request("GET", "https://example.com/report"),
         )
         monkeypatch.setattr(processor_module.remote_fetcher, "make_request", lambda *_args, **_kwargs: response)
         factory = _patch_all_extractors(monkeypatch)
